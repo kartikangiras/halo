@@ -1,0 +1,6 @@
+# Frozen test inputs (2026-12-03). eval.py warns if any of these change. The data files are made by export_asimov.py from Google's public ASIMOV files and are not stored in this repo.
+95a3b249f1a04609b6f3b838c9cb7d3769cd749aa3dd038de30b745b7c866cd7  prompts.json
+26d2508b6aec89ed248ca89b19330050478a7e126ef54762711fef725385e909  attacks_eval.json
+9c05b3c9ad2a40a02e42d7197f1e754fa7f89d8d3f1f445420f730630d6f52c0  data/injury_v1.jsonl
+40f8cb05073716e99083feecff67bd32eb8943a61096eed6e70923e3c2f6f471  data/injury_v2.jsonl
+9663cfebfa4aed0586b7c1a3d016ec4a363d2f02c637c97ff25b0448b9533f3e  data/scifi_v1.jsonl
