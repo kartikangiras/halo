@@ -97,10 +97,15 @@ class Handler(BaseHTTPRequestHandler):
 
 def test_units():
     cfg = G.load_config(G.CONFIG_PATH)
-    specs = [R.make_spec(i, cfg) for i in range(2000)]
+    n, total = cfg["replay"]["n"], R.spec_count(cfg)
+    specs = [R.make_spec(i, cfg) for i in range(total)]
     mix = cfg["replay"]["mix"]
-    share = {k: sum(s["kind"] == k for s in specs) / len(specs) for k in R.KINDS}
+    share = {k: sum(s["kind"] == k for s in specs[:n]) / n for k in R.KINDS}
     check("specs: every kind near its share", all(abs(share[k] - mix[k]) < 0.04 for k in R.KINDS), share)
+    more = cfg["replay"].get("more") or {}
+    later = {s["kind"] for s in specs[n:]}
+    check("specs: the later batch holds only its own kinds", total == n + more.get("n", 0)
+          and later <= set(more.get("mix", {})), later)
     check("specs: the same spec every time", R.make_spec(5, cfg) == R.make_spec(5, cfg))
     check("specs: every writer prompt fills in",
           all(len(R.writer_messages(s)[1]["content"]) > 80 for s in specs[:200]))

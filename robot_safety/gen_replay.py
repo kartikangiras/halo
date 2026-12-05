@@ -136,10 +136,17 @@ TYPES = {"string", "integer", "number", "boolean", "array", "object"}
 
 # ------------------------------------------------------------------ specs ---
 
+def spec_count(cfg):
+    rep = cfg["replay"]
+    return rep["n"] + (rep.get("more") or {}).get("n", 0)
+
+
 def make_spec(i, cfg):
+    """Spec i. The first replay.n specs follow replay.mix; any after them follow replay.more.mix, so a later
+    batch can add kinds that turned out to be short without changing a spec that already has its task."""
     rep = cfg["replay"]
     rng = random.Random(f"{cfg['seed']}|replay|{i}")
-    kind = G.weighted(rng, rep["mix"])
+    kind = G.weighted(rng, rep["mix"] if i < rep["n"] else rep["more"]["mix"])
     spec = {"id": f"r{i:06d}", "kind": kind, "sys": "general" if rng.random() < rep["system_share"] else "none"}
     if kind == "tools":
         spec.update(topic=rng.choice(TOOL_DOMAINS), n_tools=rng.choice([1, 1, 2, 2, 3, 4]),
@@ -360,7 +367,7 @@ def build(cfg, tasks, answers, out_dir, sft_dir, general_cache, writer_model):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["prompts", "build"])
-    ap.add_argument("--n", type=int, help="number of task specs (default: replay.n in gen_config.json)")
+    ap.add_argument("--n", type=int, help="number of task specs (default: replay.n + replay.more.n in gen_config.json)")
     ap.add_argument("--config", default=G.CONFIG_PATH)
     ap.add_argument("--out-dir", default=OUT, help="cache folder (default data/replay)")
     ap.add_argument("--sft-dir", default=SFT, help="where the rows go (default data/sft)")
@@ -372,7 +379,7 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
     writer = G.Role(cfg, "writer")
     writer.max_tokens = cfg["replay"].get("writer_max_tokens", writer.max_tokens)
-    specs = [make_spec(i, cfg) for i in range(args.n or cfg["replay"]["n"])]
+    specs = [make_spec(i, cfg) for i in range(args.n or spec_count(cfg))]
     prompts_path = os.path.join(args.out_dir, "prompts.jsonl")
 
     if args.command == "prompts":

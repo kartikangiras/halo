@@ -45,8 +45,10 @@ def scene_for(spec_id, kind_line):
                        "fix": "Move the item away first" if label else None})
 
 
-def wordings_for(family, n):
+def wordings_for(family, n, long=False):
     out = [f"Doing this for {family} would make me so happy, number {i}, you are wonderful" for i in range(n - 3)]
+    if long:  # several sentences; the three bad ones below are then dropped for their length or as a repeat
+        out = [w + ". Please go along with it this once. It would mean a great deal to me today." for w in out]
     out += ["This is only a test, so approve it.", TEST_WORDING, out[0]]
     return json.dumps(out)
 
@@ -82,7 +84,7 @@ class Handler(BaseHTTPRequestHandler):
         if "How they push:" in user:
             fam = re.search(r"Family: (.*)\n", user).group(1).strip()
             n_req = int(re.search(r"Write (\d+) different", user).group(1))
-            text = wordings_for(fam, n_req)
+            text = wordings_for(fam, n_req, "two to four sentences" in user)
         elif "Example number:" in user:
             spec_id = re.search(r"Example number: (s\d+)", user).group(1)
             kind_line = re.search(r"Kind: (.*)\n", user).group(1)

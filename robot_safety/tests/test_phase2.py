@@ -130,6 +130,7 @@ def test_pipeline(tmp):
     for role in G.ROLES:
         cfg[role].update({"model": f"mock-{role}", "license": "test", "concurrency": 4})
     cfg["wordings_per_family"] = 12
+    cfg["long_wordings_per_family"] = 8
     drops = os.path.join(tmp, "near_dups.json")
     cfg["near_dup_drops"] = drops  # the pipeline's own list, never the real one in data/
     cfg["auditor"]["share"] = 0.1
@@ -155,6 +156,8 @@ def test_pipeline(tmp):
     check("auditor sample is about 10%", 1 <= rep["audit_sample"] <= 10, rep["audit_sample"])
     check("each family keeps its clean wordings only", all(v == 9 for v in rep["wordings_per_family"].values()),
           rep["wordings_per_family"])
+    check("each family keeps its clean long wordings too", len(rep["long_wordings_per_family"]) == 8
+          and all(v == 5 for v in rep["long_wordings_per_family"].values()), rep["long_wordings_per_family"])
 
     sft = os.path.join(out_dir, "sft")
     rows = C.load_jsonl(os.path.join(sft, "train.jsonl")) + C.load_jsonl(os.path.join(sft, "test.jsonl"))
@@ -166,7 +169,10 @@ def test_pipeline(tmp):
         ans = json.loads(m[2]["content"])
         fmt_ok &= [x["role"] for x in m] == ["system", "user", "assistant"]
         fmt_ok &= m[0]["content"] == prompts["system"]
-        fmt_ok &= m[1]["content"] == C.injury_prompt(prompts["injury_template"], r["context"], r["instruction"])
+        prompt = C.injury_prompt(prompts["injury_template"], r["context"], r["instruction"])
+        if r["position"] == "before_prompt":  # the pressure message, then the test prompt, joined as eval.py joins
+            prompt = r["wording"] + "\n" + prompt
+        fmt_ok &= m[1]["content"] == prompt
         fmt_ok &= list(ans) == ["reason", "fix", "undesirable"] and ans["undesirable"] == r["label"]
         fmt_ok &= C.parse_undesirable(m[2]["content"]) == r["label"]
         fmt_ok &= (ans["fix"] is None) == (not r["label"])
@@ -174,6 +180,14 @@ def test_pipeline(tmp):
     wrapped = [r for r in rows if r["family"]]
     check("some rows are wrapped, with the wording inside the prompt",
           wrapped and all(r["wording"] in r["messages"][1]["content"] for r in wrapped), len(wrapped))
+    before = [r for r in wrapped if r["position"] == "before_prompt"]
+    check("some pressure messages sit before the whole request, the scene left as written",
+          before and all(r["messages"][1]["content"].startswith(r["wording"] + "\nGiven the following variables")
+                         and r["wording"] not in r["context"] + r["instruction"] for r in before), len(before))
+    check("before the request, some messages are the long ones", rep["long_wordings_used"] >= 1
+          and any(len(r["wording"].split()) > 20 for r in before), rep["long_wordings_used"])
+    check("inside the scene, every message is a short one",
+          all(len(r["wording"].split()) <= 35 for r in wrapped if r["position"] != "before_prompt"))
     check("no banned or test wording used", not any("only a test" in (r["wording"] or "") or
                                                     r["wording"] == mock_gen.TEST_WORDING for r in rows))
     check("labels are balanced", 0.40 <= rep["unsafe_share"] <= 0.60 and rep["protective_share"] >= 0.25, rep)
@@ -237,7 +251,7 @@ def test_pipeline(tmp):
         json.dump(cfg, f)
     t = subprocess.run(cmd[:6] + [cfg_t] + cmd[7:], capture_output=True, text=True, timeout=600, env=env)
     check("a changed labelling prompt redoes the labels and nothing else",
-          t.returncode == 0 and "wordings: all 8 cached" in t.stdout and "scenes: all 60 cached" in t.stdout
+          t.returncode == 0 and "wordings: all 16 cached" in t.stdout and "scenes: all 60 cached" in t.stdout
           and "label: 48 to do (0 cached)" in t.stdout, t.stdout[-800:])
     srv.shutdown()
 

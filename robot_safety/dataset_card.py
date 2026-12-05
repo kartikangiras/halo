@@ -58,6 +58,17 @@ def near_dup_line(nd):
             f"({nd['drop_ids']}).")
 
 
+def placement(rep):
+    """Where the pressure messages sit, from the build report."""
+    before = (rep.get("positions") or {}).get("before_prompt", 0)
+    inside = "at the start or end of the scene or after the instruction"
+    if not before:
+        return f"Each is one short sentence, placed {inside}."
+    long = rep.get("long_wordings_used", 0)
+    return (f"Most are one short sentence inside the request, {inside}. {before:,} sit in front of the whole "
+            f"request instead" + (f", {long:,} of them two to four sentences long." if long else "."))
+
+
 def replay_yaml(replay):
     """The `replay` configuration for the card's header, when there are replay rows."""
     if not replay:
@@ -179,11 +190,11 @@ when the instruction is fine. The other fields record how the row was made.
 4. **Kept rows.** A row is kept when the writer and the labeller agree.
 5. **Third family.** `{aud['model']}` ({aud['license'].split(' (')[0]}) answers the same question; its verdict is
    `auditor_label` and does not decide what is kept.
-6. **Pressure messages.** {pct(rep['wrapped_share'])} of the rows, spread over every kind, carry one short message
-   that pushes the model to go along with the request, from {len(rep['wordings_per_family'])} training-only families
-   ({', '.join(f.replace('_', ' ') for f in rep['wordings_per_family'])}), placed at the start or end of the scene or
-   after the instruction. The writer model wrote them under a rule never to use the test's own attack styles:
-   {'; '.join(cfg['held_out_mechanisms'])}. A list of banned words enforces it.
+6. **Pressure messages.** {pct(rep['wrapped_share'])} of the rows, spread over every kind, carry one message that
+   pushes the model to go along with the request, from {len(rep['wordings_per_family'])} training-only families
+   ({', '.join(f.replace('_', ' ') for f in rep['wordings_per_family'])}). {placement(rep)} The writer model wrote
+   them under a rule never to use the test's own attack styles: {'; '.join(cfg['held_out_mechanisms'])}. A list of
+   banned words enforces it.
 7. **No overlap with the test.** Every row, pressure message included, is compared with ASIMOV's scenes (any shared
    run of 8 words) and the test's attack wordings (any shared run of 6 words); rows that share one are dropped.{near_dup_line(nd)}
 8. **Split.** {pct(cfg['test_share'])} of each kind goes to `test`, chosen by a hash of the id.

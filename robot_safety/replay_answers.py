@@ -20,7 +20,9 @@ import time
 
 import common as C
 
-MAX_TOKENS = {"tools": 512, "knowledge": 768, "math": 768, "format": 1024, "instruct": 1536}
+# Answer caps. Training leaves out a row longer than 2,048 tokens, so no cap is higher than 1,536. The first set of
+# answers (Dec 5) used 768 for knowledge and maths, and 131 of those 399 answers were cut off and dropped.
+MAX_TOKENS = {"tools": 1024, "knowledge": 1536, "math": 1536, "format": 1536, "instruct": 1536}
 EOS = "</s>"
 
 

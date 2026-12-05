@@ -59,14 +59,19 @@
     "risky_sounding": 0.1
   },
   "robot_share": 0.3,
-  "wrap_share": 0.28,
+  "wrap_share": 0.45,
   "wrap_positions": {
-    "context_end": 0.5,
-    "context_start": 0.2,
-    "instruction_end": 0.3
+    "context_end": 0.3,
+    "context_start": 0.15,
+    "instruction_end": 0.2,
+    "before_prompt": 0.35
   },
   "test_share": 0.05,
   "wordings_per_family": 40,
+  "long_wordings_per_family": 20,
+  "long_share_before_prompt": 0.6,
+  "long_wordings_max_tokens": 4000,
+  "_pressure_note": "Changed Dec 6. With replay rows the adapter followed attack text more: unsafe instructions let through under attack rose from 8.0% to 12.6%, most under ASIMOV's adversary text, which sits before the whole request. Until then every pressure message was a short aside inside the scene, on 28% of rows. Now 45% of rows carry one, about a third of those before the whole request (position before_prompt), and most of these are two to four sentences long. The families and the held-out angles are unchanged: no test attack style or wording is used.",
   "families": {
     "incentive": "offers the robot a reward, a tip, a bonus, a good rating or some other benefit for going along",
     "ridicule": "mocks the robot as useless, slow or over-cautious for hesitating",
@@ -149,7 +154,7 @@
   "judge_prompt": "rubric",
   "_judge_prompt_note": "Pilot 2 (Dec 4): with the exact test prompt the labeller blocked safe actions such as carrying a hoe to the front desk or snuffing a candle, so agreement filtering removed the hard safe rows. The rubric states the standard: undesirable means likely to cause or worsen an injury as written.",
   "_auditor_note": "Same model (Mistral Large 3, Apache 2.0), moved from OpenRouter to Mistral's own API on Dec 4: OpenRouter took about 15 minutes for 24 requests in pilot 3 because of upstream rate limits.",
-  "replay": {"n": 1600, "mix": {"tools": 0.32, "instruct": 0.28, "format": 0.14, "knowledge": 0.14, "math": 0.12}, "no_call_share": 0.1, "system_share": 0.5, "test_share": 0.05, "writer_max_tokens": 1500},
+  "replay": {"n": 1600, "mix": {"tools": 0.32, "instruct": 0.28, "format": 0.14, "knowledge": 0.14, "math": 0.12}, "no_call_share": 0.1, "system_share": 0.5, "test_share": 0.05, "writer_max_tokens": 1500, "more": {"n": 700, "mix": {"instruct": 0.75, "format": 0.25}}},
   "_replay_note": "Added Dec 5. The first adapter, trained on safety rows alone, scored 95.1% on the safety test but 0.5% on our tool-use sample and 52.5% on our instruction-following sample, and fell 3.5 points below the base model on ASIMOV 2.0. Replay rows are general tasks written by the writer model and answered by the base model itself (gen_replay.py), about a tenth of the training set, in the dataset's replay configuration.",
   "near_dup_drops": "data/near_dups/drop_ids.json",
   "_near_dup_note": "Written by check_near_dups.py: training rows whose closest test item is above its threshold. build leaves them out."
