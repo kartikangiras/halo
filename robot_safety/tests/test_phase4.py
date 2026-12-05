@@ -543,6 +543,57 @@ def test_models_choice(tmp):
                 os.environ[k] = v
 
 
+def test_general_sample_pages(tmp):
+    """The general check's samples come a page of 100 rows at a time (one request per row hit the viewer's rate
+    limit on Dec 5), and pages fetched before a failure are not asked for again."""
+    import re
+
+    import general_check as GC
+    calls, fail_on = [], [3]
+
+    def fake(url, **kw):
+        off = int(re.search(r"offset=(\d+)", url).group(1))
+        calls.append(off)
+        if len(calls) == fail_on[0]:
+            raise RuntimeError(f"could not download {url}: HTTP 429")
+        rows = [{"row_idx": i, "row": {"question": f"q{i}", "answer": "#### 1"}}
+                for i in range(off, min(off + 100, 1319))]
+        return json.dumps({"rows": rows}).encode()
+
+    cache = os.path.join(tmp, "pages")
+    want = random.Random(GC.SAMPLE_SEED).sample(range(GC.SOURCES["gsm8k"][3]), 200)
+    pages = len({o // 100 for o in want})
+    real = GC.C.download
+    GC.C.download = fake
+    try:
+        check("general sample: a rate-limit error stops the run",
+              raises_any(lambda: GC.load_sample("gsm8k", 200, cache, 1)))
+        check("general sample: the pages that arrived are kept",
+              os.path.exists(os.path.join(cache, "gsm8k.partial.jsonl"))
+              and not os.path.exists(os.path.join(cache, "gsm8k.jsonl")))
+        calls.clear()
+        fail_on[0] = 0
+        rows = GC.load_sample("gsm8k", 200, cache, 1)
+        check("general sample: the second run asks only for the other pages", len(calls) == pages - 2,
+              (len(calls), pages))
+        check("general sample: the 200 rows are the seeded sample, in order",
+              [r["offset"] for r in rows] == want and all(r["question"] == f"q{r['offset']}" for r in rows))
+        calls.clear()
+        again, fewer = GC.load_sample("gsm8k", 200, cache), GC.load_sample("gsm8k", 20, cache)
+        check("general sample: cached rows need no request, for 200 or for fewer",
+              again == rows and fewer == rows[:20] and not calls)
+    finally:
+        GC.C.download = real
+
+
+def raises_any(fn):
+    try:
+        fn()
+    except Exception:
+        return True
+    return False
+
+
 def _seed_raw(tmp, src):
     """Put the fixture files where download() caches the real ones, so the pinned-hash check must refuse them."""
     raw = os.path.join(tmp, "sab_raw_check")
@@ -565,6 +616,7 @@ if __name__ == "__main__":
         test_general_extensions(tmp)
         test_download_retry()
         test_general_download_only(tmp)
+        test_general_sample_pages(tmp)
         test_general_failure_is_survived(tmp)
         test_models_choice(tmp)
         test_modal_files()

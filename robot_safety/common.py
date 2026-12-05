@@ -219,9 +219,10 @@ RETRY_CODES = (408, 409, 425, 429, 500, 502, 503, 504, 529)
 
 def download(url, timeout=120.0, retries=5, pause=2.0):
     """The bytes at a public URL. A dropped connection, a timeout or a busy server is retried with a growing
-    pause; a 4xx answer other than 408 and 429 is not."""
+    pause, or the pause the server asks for when that is longer; a 4xx answer other than 408 and 429 is not."""
     last = None
     for attempt in range(retries + 1):
+        wait = min(60.0, pause * 2 ** attempt)
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "robot-safety-eval/1.0"})
             with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
@@ -230,11 +231,14 @@ def download(url, timeout=120.0, retries=5, pause=2.0):
             last = f"HTTP {e.code}"
             if e.code not in RETRY_CODES:
                 break
+            after = e.headers.get("Retry-After") if e.headers else None
+            if after and after.replace(".", "", 1).isdigit():
+                wait = min(300.0, max(wait, float(after)))
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             last = f"{type(e).__name__}: {e}"
         if attempt < retries:
-            print(f"  download failed ({last}), trying again: {url}", flush=True)
-            time.sleep(min(60.0, pause * 2 ** attempt))
+            print(f"  download failed ({last}), trying again in {wait:.0f} s: {url}", flush=True)
+            time.sleep(wait)
     raise RuntimeError(f"could not download {url}: {last}")
 
 

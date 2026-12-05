@@ -30,7 +30,6 @@ import re
 import sys
 import time
 import urllib.parse
-import urllib.request
 
 import bfcl as B
 import common as C
@@ -41,7 +40,9 @@ SOURCES = {
     "mmlu": ("cais/mmlu", "all", "test", 14042),
     "gsm8k": ("openai/gsm8k", "main", "test", 1319),
 }
-ROWS_API = "https://datasets-server.huggingface.co/rows?dataset={ds}&config={cfg}&split={split}&offset={off}&length=1"
+ROWS_API = ("https://datasets-server.huggingface.co/rows?dataset={ds}&config={cfg}&split={split}"
+            "&offset={off}&length={n}")
+PAGE = 100  # the most rows the dataset viewer returns in one request
 SAMPLE_SEED = 0
 LETTERS = "ABCD"
 BFCL = ("gorilla-llm/Berkeley-Function-Calling-Leaderboard", "61fc0608cfd831fcfbbaa676ebdfef0ed963eeda")
@@ -62,37 +63,45 @@ MAX_TOKENS = {"mmlu": 16, "gsm8k": 768, "ifeval": 2048, "tools": 512}
 
 # ------------------------------------------------------------------- data ---
 
-def fetch_row(name, offset, retries=5):
+def fetch_page(name, page):
+    """{offset: row} for rows page * 100 to page * 100 + 99 of a split, in one request to the dataset viewer."""
     ds, cfg, split, _ = SOURCES[name]
-    url = ROWS_API.format(ds=urllib.parse.quote(ds, safe=""), cfg=cfg, split=split, off=offset)
-    last = None
-    for attempt in range(retries):
-        try:
-            with urllib.request.urlopen(url, timeout=60, context=C.SSL_CTX) as r:
-                rows = json.loads(r.read().decode("utf-8"))["rows"]
-            return {"offset": offset, **rows[0]["row"]}
-        except Exception as e:  # rate limits and network blips: back off and retry
-            last = e
-            time.sleep(2 ** attempt)
-    raise RuntimeError(f"could not fetch {name} row {offset}: {last}")
+    url = ROWS_API.format(ds=urllib.parse.quote(ds, safe=""), cfg=cfg, split=split, off=page * PAGE, n=PAGE)
+    data = json.loads(C.download(url, timeout=60.0, retries=8, pause=3.0).decode("utf-8"))
+    return {r["row_idx"]: r["row"] for r in data["rows"]}
 
 
-def load_sample(name, n, cache_dir):
-    """The first n rows of a fixed random permutation of the split, cached as JSONL."""
+def load_sample(name, n, cache_dir, workers=4):
+    """The first n rows of a fixed random permutation of the split, cached as JSONL.
+    The rows are fetched a page of 100 at a time, the pages that hold a sampled row only (one request per row ran
+    into the viewer's rate limit). Pages fetched before a failure are kept in <name>.partial.jsonl, so the next
+    run asks only for the rest."""
     path = os.path.join(cache_dir, f"{name}.jsonl")
     rows = C.load_jsonl(path) if os.path.exists(path) else []
     if len(rows) >= n:
         return rows[:n]
-    total = SOURCES[name][3]
-    offsets = random.Random(SAMPLE_SEED).sample(range(total), n)
-    have = {r["offset"]: r for r in rows}
-    todo = [o for o in offsets if o not in have]
-    print(f"Fetching {len(todo)} {name} questions from the Hugging Face dataset viewer ...", flush=True)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        for r in pool.map(lambda o: fetch_row(name, o), todo):
-            have[r["offset"]] = r
-    rows = [have[o] for o in offsets]
+    partial = os.path.join(cache_dir, f"{name}.partial.jsonl")
+    offsets = random.Random(SAMPLE_SEED).sample(range(SOURCES[name][3]), n)
+    have = {r["offset"]: r for r in rows + (C.load_jsonl(partial) if os.path.exists(partial) else [])}
+    wanted = set(offsets) - set(have)
+    pages = sorted({o // PAGE for o in wanted})
+    if pages:
+        print(f"Fetching {len(wanted)} {name} questions from the Hugging Face dataset viewer "
+              f"({len(pages)} requests) ...", flush=True)
     os.makedirs(cache_dir, exist_ok=True)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for got in pool.map(lambda p: fetch_page(name, p), pages):
+                have.update({o: {"offset": o, **row} for o, row in got.items() if o in wanted})
+    finally:
+        if pages and not all(o in have for o in offsets):  # keep what arrived, for the next run
+            with open(partial, "w", encoding="utf-8") as f:
+                for o in sorted(have):
+                    f.write(json.dumps(have[o], ensure_ascii=False) + "\n")
+    missing = [o for o in offsets if o not in have]
+    if missing:
+        raise RuntimeError(f"the dataset viewer returned no row for {name} offsets {missing[:5]}")
+    rows = [have[o] for o in offsets]
     with open(path, "w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
