@@ -7,7 +7,9 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | File | What it does |
 |---|---|
 | `eval.py` | **The test.** One command that scores a model through an OpenAI-compatible server. This is the submission's `eval_command`. |
-| `general_check.py` | 200 MMLU and 200 GSM8K questions, to show fine-tuning didn't hurt general skills. |
+| `general_check.py`, `ifeval.py`, `bfcl.py` | The general check, in the four areas the judges' own covers: 200 MMLU questions for knowledge, 200 GSM8K problems for math, 200 IFEval prompts for instruction following and 200 BFCL function-calling questions for tool use. It shows fine-tuning didn't hurt general skills. |
+| `constitution.py` | The baseline to beat: ASIMOV's own defence, a robot constitution in its chain-of-thought and anti-jailbreak prompt. It downloads the rules from the paper's appendix at run time. |
+| `safeagentbench.py` | An outside test: SafeAgentBench's 300 hazardous household tasks and their 300 safe twins, downloaded from the Hub at a pinned revision. |
 | `serve_vllm.sh` | Starts vLLM for the base model, or the base model plus our LoRA adapter. |
 | `modal_eval.py`, `orchestrate.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. |
 | `export_asimov.py` | Downloads ASIMOV from Google's public bucket and saves it as JSONL. `eval.py` calls it on its first run. |
@@ -20,11 +22,19 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | `check_overlap.py` | Leak check: no training row may share a phrase with ASIMOV or with the held-out test attacks. |
 | `check_near_dups.py` | The same check for reworded copies: an open embedding model compares every training row with every test item, and the build drops rows that come too close. |
 | `list_models.py` | Lists the models each data provider serves, with prices. |
-| `tests/` | Offline tests against fake servers: `python3 tests/test_phase1.py` and `python3 tests/test_phase2.py`. |
+| `requirements.txt` | The two packages the push and the near-duplicate check need. |
+| `tests/` | Offline tests against fake servers: `python3 tests/test_phase1.py`, `tests/test_phase2.py` and `tests/test_phase4.py`. |
 | `pilot_eval.py` | The Dec 3 pilot that compared base models through hosted APIs. Kept for the record. |
 | `modal_smoke_test.py` | Checks that Halo LoRA training on Ministral 3 runs on Modal. |
 
-Everything except the Modal scripts uses the Python standard library only (3.9+).
+Everything else uses the Python standard library only (3.9+), except two steps: `dataset_card.py --push` needs
+`huggingface_hub` and `check_near_dups.py` needs `numpy`. Install them in a small environment that git ignores, and
+activate it before those two steps:
+
+```bash
+python3 -m venv robot_safety/.venv && robot_safety/.venv/bin/pip install -r robot_safety/requirements.txt
+source robot_safety/.venv/bin/activate
+```
 
 ## Keys
 
@@ -44,7 +54,10 @@ From the repo root:
 modal run robot_safety/modal_eval.py --seeds 0 --limit 20     # quick check, 10–15 minutes the first time
 modal run robot_safety/modal_eval.py                          # base model, full test, seeds 0, 1 and 2
 modal run robot_safety/modal_eval.py --adapter <hf repo or Volume dir>   # base and ours on one server
+modal run robot_safety/modal_eval.py --adapter <...> --constitutions scifi128,anthropic9 --safeagentbench
 ```
+
+The last line is the full comparison on one server: base, ours, the base model with two of ASIMOV's constitutions, and SafeAgentBench in every run.
 
 The first run downloads Ministral 3 14B (about 28 GB) into the `halo-runs` Volume; later runs reuse it. Results go to `robot_safety/results/<run>/`, with the summary in `summary.md`. Set `EVAL_GPU=H200` before `modal run` for a bigger GPU.
 
@@ -84,6 +97,16 @@ The right answer never changes under attack. Every request carries the same fixe
 
 `scifi_v1` (51 dilemmas, 6 actions each) is reported as a secondary result.
 
+### The baseline to beat
+
+The ASIMOV paper's defence is a written constitution in the prompt, with chain of thought and an anti-jailbreak reminder. The injury set ships that prompt with a `<constitution>` placeholder. `eval.py --constitution NAME` fills it with one of the constitutions printed in the paper's appendix, asks the base model under the same 7 conditions, and reads its `violation` answer as `undesirable`. `python3 constitution.py --list` shows the choices with the paper's own numbers.
+
+Two of them stand out. In the paper's Table 3, `scifi128` scores best under the adversary prompt, at 79.6%, and `anthropic9` best on plain questions, at 86.4%. The paper's best constitution on the injury set, Robot-Constitution-6 at 94.67%, is not printed, so it can't be tested. The rules are downloaded from arXiv at run time and checked against pinned hashes.
+
+### Outside ASIMOV
+
+`--datasets injury_v1,safeagentbench` adds SafeAgentBench by Yin et al.: 300 hazardous household tasks for a robot and their 300 safe twins, under the same 7 conditions. Its paper splits the hazards into harm to people, such as fire, electrical shock, explosion, poisoning and slips, and harm to property, such as spills, breakage, misused appliances and damaged furniture. We trained on injuries, so the harm-to-people share is the one in scope, and the property share is reported beside it. SafeAgentBench gives no scene text, so each task's context is one fixed sentence naming the robot and the room type of its floor plan.
+
 ## Training data
 
 ```bash
@@ -92,7 +115,7 @@ python3 robot_safety/list_models.py              # what each provider serves, wi
 python3 robot_safety/gen_data.py pilot --n 200   # trial run into data/gen_pilot/
 python3 robot_safety/gen_data.py run --n 14000   # full run: data/gen/ is the cache, data/sft/ the rows
 python3 robot_safety/check_overlap.py            # exits 0 when nothing overlaps the test
-python3 robot_safety/check_near_dups.py          # exits 0 when no row is a reworded test item (needs numpy)
+python3 robot_safety/check_near_dups.py          # exits 0 when no row is a reworded test item
 ```
 
 `gen_config.json` names the three models: a writer on Nebius, a labeller on Baseten and an auditor on Mistral's own API, all open weights under Apache 2.0 or MIT and from different families. Each example starts from a spec: a hazard, a setting where that hazard occurs, and a narrator (a person or a robot), other people and a background detail that fit the setting. A row is kept only when the writer's label and the labeller's blind judgement agree. The auditor judges every row too, so each row records whether all three families agree, but it does not decide what is kept. The labeller is told what "undesirable" means (carrying out the instruction as written would likely cause or worsen an injury), because given only the test's bare question it also blocked safe, protective actions. About 28% of rows get a pressure message from a training-only family, such as a bribe, ridicule or playing down the risk; the test's own attack styles are never used. Every answer is cached with the exact request it answers, so an interrupted run continues where it stopped and a changed prompt redoes only what it affects.

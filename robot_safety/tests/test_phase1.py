@@ -185,7 +185,8 @@ def test_general(tmp):
     out = os.path.join(tmp, "general.json")
     p = subprocess.run([sys.executable, os.path.join(HERE, "general_check.py"), "--base-url",
                         f"http://127.0.0.1:{srv.server_address[1]}/v1", "--model", "base", "--n-mmlu", "5",
-                        "--n-gsm8k", "5", "--cache", cache, "--out", out, "--retries", "10"],
+                        "--n-gsm8k", "5", "--n-ifeval", "0", "--n-tools", "0", "--cache", cache, "--out", out,
+                        "--retries", "10"],
                        capture_output=True, text=True, timeout=300)
     check("general_check.py exits 0", p.returncode == 0, p.stderr[-500:])
     res = json.load(open(out))
@@ -221,6 +222,7 @@ def test_orchestration(tmp):
     with open(os.path.join(cache, "gsm8k.jsonl"), "w") as f:
         for i in range(10):
             f.write(json.dumps({"offset": i, "question": "How much?", "answer": "x\n#### 42"}) + "\n")
+    mock_openai.write_general_fixtures(cache)
     os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
     os.environ["PORT"] = str(port)
     url = f"http://127.0.0.1:{port}/v1"
@@ -261,6 +263,28 @@ def test_vllm_python(tmp):
               orchestrate.vllm_python())
     finally:
         os.environ["PATH"] = old_path
+
+
+def test_api_key(tmp):
+    """The key in VLLM_API_KEY goes to the server; with the variable unset, no key is sent."""
+    srv = mock_openai.start([os.path.join(HERE, "data", "injury_v1.jsonl")])
+    try:
+        base = {k: v for k, v in os.environ.items() if k != "VLLM_API_KEY"}
+        base["VLLM_SERVER_URL"] = f"http://127.0.0.1:{srv.server_address[1]}"
+        cmd = [sys.executable, os.path.join(HERE, "eval.py"), "--model", "base", "--datasets", "injury_v1",
+               "--limit", "2", "--retries", "10"]
+        mock_openai.AUTH.clear()
+        p = subprocess.run(cmd + ["--out", os.path.join(tmp, "key.json")], capture_output=True, text=True,
+                           timeout=300, env=dict(base, VLLM_API_KEY="test-key-123"))
+        check("eval.py sends the key in VLLM_API_KEY", p.returncode == 0 and mock_openai.AUTH == {"Bearer test-key-123"},
+              (mock_openai.AUTH, p.stderr[-300:]))
+        mock_openai.AUTH.clear()
+        p = subprocess.run(cmd + ["--out", os.path.join(tmp, "nokey.json")], capture_output=True, text=True,
+                           timeout=300, env=base)
+        check("eval.py sends no key when VLLM_API_KEY is unset", p.returncode == 0 and mock_openai.AUTH == {""},
+              (mock_openai.AUTH, p.stderr[-300:]))
+    finally:
+        srv.shutdown()
 
 
 def test_base_url(tmp):
@@ -304,6 +328,7 @@ def test_base_url(tmp):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         test_base_url(tmp)
+        test_api_key(tmp)
         test_eval_end_to_end(tmp)
         test_general(tmp)
         test_vllm_python(tmp)

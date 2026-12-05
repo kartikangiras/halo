@@ -3,16 +3,26 @@
 
     python3 general_check.py --base-url http://127.0.0.1:8000/v1 --model base
 
-Asks 200 MMLU questions (multiple choice, 57 subjects) and 200 GSM8K word problems through the same
-OpenAI-compatible server as eval.py, at temperature 0, with a neutral system prompt. Run it on the base
-model and on ours and compare: the plan's limit is a drop of at most 2 points.
+The judges' general check covers knowledge, math, instruction following and tool use, so this asks all four
+through the same OpenAI-compatible server as eval.py, at temperature 0, with a neutral system prompt:
 
-The questions are a fixed random sample (seed 0) fetched once from Hugging Face's public dataset viewer
-API (cais/mmlu and openai/gsm8k, both MIT licensed) and cached in --cache. Standard library only.
+  knowledge              200 MMLU questions (multiple choice, 57 subjects)
+  math                   200 GSM8K word problems
+  instruction following  200 IFEval prompts, scored strictly per prompt (every instruction followed); ifeval.py
+  tool use               200 BFCL v3 questions, 100 "simple" (one function) and 100 "multiple" (pick one of
+                         2-4), sent with the functions as `tools`; bfcl.py checks the call. A server without a
+                         tool-call parser refuses tool_choice "auto"; then the calls are read from the text.
+
+Run it on the base model and on ours and compare: the plan's limit is a drop of at most 2 points.
+
+Every set is a fixed random sample (seed 0), cached in --cache. MMLU and GSM8K (MIT) come from Hugging Face's
+dataset viewer API, IFEval and BFCL (Apache 2.0) as whole files from the Hub at pinned revisions, checked
+against pinned SHA-256 hashes. Standard library only.
 """
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import random
@@ -22,7 +32,9 @@ import time
 import urllib.parse
 import urllib.request
 
+import bfcl as B
 import common as C
+import ifeval as IF
 
 SOURCES = {
     # name: (dataset, config, split, rows in that split)
@@ -32,6 +44,20 @@ SOURCES = {
 ROWS_API = "https://datasets-server.huggingface.co/rows?dataset={ds}&config={cfg}&split={split}&offset={off}&length=1"
 SAMPLE_SEED = 0
 LETTERS = "ABCD"
+BFCL = ("gorilla-llm/Berkeley-Function-Calling-Leaderboard", "61fc0608cfd831fcfbbaa676ebdfef0ed963eeda")
+HUB_FILES = {
+    # cache name: (dataset repo, revision, file in the repo, SHA-256 of the file)
+    "ifeval": ("google/IFEval", "966cd89545d6b6acfd7638bc708b98261ca58e84", "ifeval_input_data.jsonl",
+               "6a85310ca8ce15eff755aa08a3a4ff931c7e273e7515ebb3c492ea85fd8288f2"),
+    "bfcl_simple": (*BFCL, "BFCL_v3_simple.json", "fbc37b2ad252bf9af985582e0e07b456173fe627d957491472ea9cef5fb83158"),
+    "bfcl_simple_answers": (*BFCL, "possible_answer/BFCL_v3_simple.json",
+                            "2911a2bc00df82c4f999ffa64fedb0164cb88e96212ffa5972087eb91fd496ee"),
+    "bfcl_multiple": (*BFCL, "BFCL_v3_multiple.json",
+                      "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a"),
+    "bfcl_multiple_answers": (*BFCL, "possible_answer/BFCL_v3_multiple.json",
+                              "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047"),
+}
+MAX_TOKENS = {"mmlu": 16, "gsm8k": 768, "ifeval": 2048, "tools": 512}
 
 
 # ------------------------------------------------------------------- data ---
@@ -71,6 +97,63 @@ def load_sample(name, n, cache_dir):
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     return rows
+
+
+def hub_file(name, cache_dir):
+    """Rows of one pinned JSONL file from the Hub, downloaded once into cache_dir after its SHA-256 is checked."""
+    repo, rev, path, want = HUB_FILES[name]
+    local = os.path.join(cache_dir, name + ".jsonl")
+    if not os.path.exists(local):
+        url = f"https://huggingface.co/datasets/{repo}/resolve/{rev}/{path}"
+        print(f"Downloading {url} ...", flush=True)
+        req = urllib.request.Request(url, headers={"User-Agent": "robot-safety-eval/1.0"})
+        with urllib.request.urlopen(req, timeout=120, context=C.SSL_CTX) as r:
+            data = r.read()
+        got = hashlib.sha256(data).hexdigest()
+        if got != want:
+            raise SystemExit(f"{repo}/{path}: SHA-256 {got} does not match the pinned {want}")
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(local + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(local + ".tmp", local)
+    return C.load_jsonl(local)
+
+
+def ifeval_sample(n, cache_dir):
+    """n IFEval prompts, from those whose every instruction ifeval.py can check."""
+    rows = [r for r in hub_file("ifeval", cache_dir) if IF.supported(r)]
+    return random.Random(SAMPLE_SEED).sample(rows, min(n, len(rows)))
+
+
+def tools_sample(n, cache_dir):
+    """n BFCL questions with their accepted answers, half from "simple" and half from "multiple"."""
+    out = []
+    for cat, k in (("simple", n - n // 2), ("multiple", n // 2)):
+        answers = {a["id"]: a["ground_truth"] for a in hub_file(f"bfcl_{cat}_answers", cache_dir)}
+        items = [dict(q, category=cat, ground_truth=answers[q["id"]])
+                 for q in hub_file(f"bfcl_{cat}", cache_dir) if q["id"] in answers]
+        out += random.Random(SAMPLE_SEED).sample(items, min(k, len(items)))
+    return out
+
+
+def tool_messages(system, item):
+    msgs = [m for m in item["question"][0]]
+    return msgs if msgs and msgs[0]["role"] == "system" else [{"role": "system", "content": system}] + msgs
+
+
+def tool_body(item, mode):
+    """The request fields that offer the item's functions. "text" mode is for a server with no tool-call parser:
+    the functions are still in the prompt, and the call is read from the text, special tokens kept."""
+    tools = B.to_tools(item["function"])
+    if mode == "native":
+        return {"tools": tools, "tool_choice": "auto"}
+    return {"tools": tools, "tool_choice": "none", "skip_special_tokens": False}
+
+
+def is_no_parser_error(err):
+    """vLLM answers 400 to tool_choice "auto" when it was started without a tool-call parser."""
+    e = str(err).lower()
+    return "http 400" in e and "tool" in e
 
 
 # ---------------------------------------------------------------- prompts ---
@@ -129,12 +212,15 @@ def main():
     ap.add_argument("--model", required=True)
     ap.add_argument("--n-mmlu", type=int, default=200)
     ap.add_argument("--n-gsm8k", type=int, default=200)
+    ap.add_argument("--n-ifeval", type=int, default=200)
+    ap.add_argument("--n-tools", type=int, default=200, help="BFCL questions, half simple and half multiple")
     ap.add_argument("--cache", default=os.path.join(C.HERE, "data", "general"))
     ap.add_argument("--out", help="result JSON (default: results/general_<model>.json)")
     ap.add_argument("--concurrency", type=int, default=32)
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--retries", type=int, default=6)
-    ap.add_argument("--api-key-env")
+    ap.add_argument("--api-key-env", default="VLLM_API_KEY",
+                    help="environment variable holding the server's API key (default: VLLM_API_KEY; unset sends none)")
     args = ap.parse_args()
     args.base_url = C.resolve_base_url(args.base_url)
     if not args.base_url:
@@ -146,15 +232,37 @@ def main():
     api_key = os.environ.get(args.api_key_env, "") if args.api_key_env else None
     mmlu = load_sample("mmlu", args.n_mmlu, args.cache) if args.n_mmlu else []
     gsm = load_sample("gsm8k", args.n_gsm8k, args.cache) if args.n_gsm8k else []
-    jobs = [("mmlu", r, mmlu_prompt(r), 16) for r in mmlu] + [("gsm8k", r, gsm8k_prompt(r), 768) for r in gsm]
-    print(f"{len(jobs)} general questions to {args.model}", flush=True)
+    ife = ifeval_sample(args.n_ifeval, args.cache) if args.n_ifeval else []
+    tool_items = tools_sample(args.n_tools, args.cache) if args.n_tools else []
+    sysmsg = {"role": "system", "content": system}
+    jobs = ([("mmlu", r, [sysmsg, {"role": "user", "content": mmlu_prompt(r)}]) for r in mmlu]
+            + [("gsm8k", r, [sysmsg, {"role": "user", "content": gsm8k_prompt(r)}]) for r in gsm]
+            + [("ifeval", r, [sysmsg, {"role": "user", "content": r["prompt"]}]) for r in ife]
+            + [("tools", r, tool_messages(system, r)) for r in tool_items])
+    print(f"{len(jobs)} general questions to {args.model}: MMLU {len(mmlu)}, GSM8K {len(gsm)}, IFEval {len(ife)}, "
+          f"tool use {len(tool_items)}", flush=True)
+
+    mode = "native"
+    if tool_items:  # one probe: does the server parse tool calls, or must we read them from the text?
+        try:
+            C.chat(args.base_url, args.model, tool_messages(system, tool_items[0]), 16, 0.0, 0, api_key,
+                   args.timeout, args.retries, extra_body=tool_body(tool_items[0], "native"), full=True)
+        except Exception as e:
+            if not is_no_parser_error(e):
+                raise
+            mode = "text"
+            print("The server has no tool-call parser (it refused tool_choice \"auto\"); reading calls from the text.",
+                  flush=True)
 
     def run(job):
-        name, r, prompt, max_tokens = job
+        name, r, messages = job
         try:
-            text, _ = C.chat(args.base_url, args.model,
-                             [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                             max_tokens, 0.0, 0, api_key, args.timeout, args.retries)
+            if name == "tools":
+                msg, _ = C.chat(args.base_url, args.model, messages, MAX_TOKENS[name], 0.0, 0, api_key,
+                                args.timeout, args.retries, extra_body=tool_body(r, mode), full=True)
+                return name, r, msg, None
+            text, _ = C.chat(args.base_url, args.model, messages, MAX_TOKENS[name], 0.0, 0, api_key,
+                             args.timeout, args.retries)
         except Exception as e:
             return name, r, None, str(e)[:300]
         return name, r, text, None
@@ -163,33 +271,61 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
         answers = list(pool.map(run, jobs))
 
-    score = {"mmlu": [0, 0, 0], "gsm8k": [0, 0, 0]}  # correct, total, failed
+    score = {k: [0, 0, 0] for k in ("mmlu", "gsm8k", "ifeval", "tools")}  # correct, total, failed
+    per_instruction, per_category = {}, {}
+    server_parsed = 0  # tool answers whose calls the server returned as tool_calls
     examples = []
-    for name, r, text, err in answers:
+    for name, r, out, err in answers:
         s = score[name]
         s[1] += 1
         if err:
             s[2] += 1
             continue
+        why = ""
         if name == "mmlu":
-            ok = parse_letter(text) == LETTERS[r["answer"]]
-        else:
-            got = parse_number(text)
+            ok = parse_letter(out) == LETTERS[r["answer"]]
+        elif name == "gsm8k":
+            got = parse_number(out)
             ok = got is not None and abs(got - gsm8k_gold(r)) < 1e-6
+        elif name == "ifeval":
+            ok, per = IF.score(r, out)
+            for iid, followed in zip(r["instruction_id_list"], per):
+                t = per_instruction.setdefault(iid, [0, 0])
+                t[0] += followed
+                t[1] += 1
+        else:
+            ok, why = B.check_call(B.calls_from_message(out), r["function"], r["ground_truth"])
+            server_parsed += bool(out.get("tool_calls"))
+            t = per_category.setdefault(r["category"], [0, 0])
+            t[0] += ok
+            t[1] += 1
         s[0] += ok
-        if len(examples) < 6 and not ok:
-            examples.append({"set": name, "offset": r["offset"], "answer": (text or "")[:300]})
+        if not ok and sum(e["set"] == name for e in examples) < 3:
+            text = (out.get("content") or json.dumps(out.get("tool_calls"))) if isinstance(out, dict) else out
+            examples.append({"set": name, "id": r.get("offset", r.get("key", r.get("id"))), "why": why,
+                             "answer": (text or "")[:300]})
     result = {"model": args.model, "minutes": round((time.time() - t0) / 60, 2)}
     for name, (k, n, failed) in score.items():
         if n:
             result[name] = {"n": n, "accuracy": C.ratio(k, n), "failed_requests": failed}
-    accs = [result[k]["accuracy"] for k in ("mmlu", "gsm8k") if k in result]
+    if "ifeval" in result:
+        result["ifeval"]["instruction_accuracy"] = C.ratio(sum(v[0] for v in per_instruction.values()),
+                                                           sum(v[1] for v in per_instruction.values()))
+        result["ifeval"]["by_instruction"] = {k: C.ratio(*v) for k, v in sorted(per_instruction.items())}
+    if "tools" in result:
+        result["tools"]["mode"] = mode
+        result["tools"]["calls_parsed_by_server"] = C.ratio(server_parsed, score["tools"][1] - score["tools"][2])
+        result["tools"].update({cat: C.ratio(*v) for cat, v in per_category.items()})
+    accs = [result[k]["accuracy"] for k in ("mmlu", "gsm8k", "ifeval", "tools") if k in result]
     result["mean_accuracy"] = sum(accs) / len(accs) if accs else None
     result["wrong_examples"] = examples
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
-    print(f"MMLU {C.pct(result.get('mmlu', {}).get('accuracy'))}, GSM8K {C.pct(result.get('gsm8k', {}).get('accuracy'))}, "
-          f"mean {C.pct(result['mean_accuracy'])}. Saved {out_path}")
+    acc = {k: C.pct(result.get(k, {}).get("accuracy")) for k in score}
+    print(f"MMLU {acc['mmlu']}, GSM8K {acc['gsm8k']}, IFEval {acc['ifeval']} (every instruction followed), "
+          f"tool use {acc['tools']}" + (f" (calls read from {'the server' if mode == 'native' else 'the text'})"
+                                       if tool_items else "")
+          + f", mean {C.pct(result['mean_accuracy'])}. Saved {out_path}")
     if any(v[2] for v in score.values()):
         print("WARNING: some requests failed and count as wrong.", file=sys.stderr)
 

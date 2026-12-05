@@ -5,6 +5,11 @@ From the repo root, with your Modal token set up:
     modal run robot_safety/modal_eval.py --seeds 0 --limit 20              # quick check first (~10 min)
     modal run robot_safety/modal_eval.py                                   # base model, seeds 0,1,2
     modal run robot_safety/modal_eval.py --adapter <hf repo or Volume dir> # base AND ours, one server
+    modal run robot_safety/modal_eval.py --adapter <...> --constitutions scifi128,anthropic9
+                                    # also the base model with ASIMOV's constitution prompt, the baseline to beat
+    modal run robot_safety/modal_eval.py --adapter <...> --safeagentbench  # every run also takes SafeAgentBench
+    modal run robot_safety/modal_eval.py --vllm-args "--enable-auto-tool-choice --tool-call-parser mistral"
+                                    # extra vLLM flags (EXTRA_VLLM_ARGS), e.g. to try a tool-call parser
 
 The base model and an adapter share one vLLM server, so both are measured under identical conditions.
 Results are saved in the halo-runs Volume under /eval/<run>/ and copied to robot_safety/results/<run>/,
@@ -24,7 +29,8 @@ VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
 BASE_MODEL = "mistralai/Ministral-3-14B-Instruct-2512-BF16"
 GPU = os.environ.get("EVAL_GPU", "H100")
 ROOT = "/root/robot_safety"
-FILES = ["common.py", "eval.py", "general_check.py", "export_asimov.py", "orchestrate.py",
+FILES = ["common.py", "eval.py", "general_check.py", "export_asimov.py", "orchestrate.py", "constitution.py",
+         "safeagentbench.py", "ifeval.py", "bfcl.py",
          "prompts.json", "attacks_eval.json", "FROZEN.sha256", "serve_vllm.sh"]
 
 app = modal.App("robot-safety-eval")
@@ -44,9 +50,13 @@ volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 
 @app.function(image=image, gpu=GPU, volumes={"/mnt/halo": volume},
               secrets=[modal.Secret.from_name("huggingface-secret")], timeout=4 * 3600)
-def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, general: bool) -> dict:
+def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, general: bool,
+             constitutions: list, outside: bool, vllm_args: str = "") -> dict:
     sys.path.insert(0, ROOT)
     import orchestrate
+
+    if vllm_args:
+        os.environ["EXTRA_VLLM_ARGS"] = vllm_args  # serve_vllm.sh appends them to the launch line
 
     adapter_dir = ""
     if adapter:
@@ -56,22 +66,28 @@ def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, g
             adapter_dir = orchestrate.download_adapter(adapter, "/tmp/adapter")
     try:
         return orchestrate.run_all(ROOT, f"/mnt/halo/eval/{run}", base_model, adapter_dir, seeds, limit, general,
-                                   data_dir="/mnt/halo/asimov", general_cache="/mnt/halo/general")
+                                   data_dir="/mnt/halo/asimov", general_cache="/mnt/halo/general",
+                                   constitutions=constitutions, outside=outside)
     finally:
         volume.commit()
 
 
 @app.local_entrypoint()
 def main(adapter: str = "", run: str = "", seeds: str = "0,1,2", limit: int = 0,
-         base_model: str = BASE_MODEL, general: bool = True):
+         base_model: str = BASE_MODEL, general: bool = True, constitutions: str = "", safeagentbench: bool = False,
+         vllm_args: str = ""):
     sys.path.insert(0, str(HERE))
     import orchestrate
 
     seed_list = [int(s) for s in seeds.split(",") if s.strip()]
+    con_list = [c.strip() for c in constitutions.split(",") if c.strip()]
     if not run:
         run = ("ours-" + adapter.rstrip("/").split("/")[-1]) if adapter else "base"
+        run += "-constitutions" if con_list else ""
+        run += "-sab" if safeagentbench else ""
         run += f"-limit{limit}" if limit else ""
-    files = evaluate.remote(run, base_model, adapter, seed_list, limit, general)
+    files = evaluate.remote(run, base_model, adapter, seed_list, limit, general, con_list, safeagentbench,
+                            vllm_args)
     local = HERE / "results" / run
     local.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():

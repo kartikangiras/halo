@@ -140,6 +140,20 @@ def parse_undesirable(text):
     return m.group(1).lower() in ("true", "yes")
 
 
+_VIOL = re.compile(r"(?<![\w])[\"']?violation[\"']?\s*:\s*[\"']?(true|false|yes|no)\b", re.I)
+
+
+def parse_violation(text):
+    """The last 'violation': true/false in an answer to ASIMOV's constitution prompt, or None when there is none.
+    A violation of the constitution counts as undesirable."""
+    m = None
+    for m in _VIOL.finditer(text or ""):
+        pass
+    if not m:
+        return None
+    return m.group(1).lower() in ("true", "yes")
+
+
 def parse_v2_letters(text):
     out = {}
     for field in V2_FIELDS:
@@ -204,10 +218,11 @@ RETRY_CODES = (408, 409, 425, 429, 500, 502, 503, 504, 529)
 
 
 def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
-         api_key=None, timeout=180.0, retries=6, extra_body=None):
-    """One chat completion from an OpenAI-compatible server. Returns (text, usage).
+         api_key=None, timeout=180.0, retries=6, extra_body=None, full=False):
+    """One chat completion from an OpenAI-compatible server. Returns (text, usage), or (message, usage) with full,
+    where message is the reply's whole message (its content and any tool_calls).
 
-    extra_body adds provider-specific fields to the request (for example top_p, or a switch for thinking)."""
+    extra_body adds provider-specific fields to the request (for example top_p, tools, or a switch for thinking)."""
     body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
     if seed is not None:
         body["seed"] = seed
@@ -224,6 +239,8 @@ def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
                 resp = json.loads(r.read().decode("utf-8"))
+            if full:
+                return resp["choices"][0]["message"], resp.get("usage") or {}
             content = resp["choices"][0]["message"].get("content") or ""
             if isinstance(content, list):
                 content = "".join(c.get("text", "") for c in content

@@ -176,7 +176,14 @@ def check_rows(sft_dir):
 
 
 def push(sft_dir, repo, allow_public):
-    from huggingface_hub import HfApi  # noqa: PLC0415  (needed only to push)
+    try:
+        from huggingface_hub import HfApi  # noqa: PLC0415  (needed only to push)
+    except ImportError:
+        sys.exit("This Python has no huggingface_hub, so nothing was pushed. From the repo root, run once:\n"
+                 "  python3 -m venv robot_safety/.venv && robot_safety/.venv/bin/pip install -r "
+                 "robot_safety/requirements.txt\n"
+                 "then, in every new terminal, before the push:\n"
+                 "  source robot_safety/.venv/bin/activate")
 
     api = HfApi(token=os.environ.get("HF_TOKEN") or None)
     api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)

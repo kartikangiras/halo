@@ -10,6 +10,9 @@ check_overlap.py catches shared phrases; this catches the same situation reworde
 and v2, the sci-fi dilemmas), and every training pressure message and every held-out test attack. For each test
 item it reports the closest training item. Training rows at or above the threshold go to drop_ids.json, which
 gen_data.py build leaves out. Exits 1 when any pair reaches the threshold. Needs numpy.
+
+Once safeagentbench.py has written data/safeagentbench.jsonl, its task instructions are compared with the training
+instructions too (it has no scene text). That section is a report only: it drops nothing.
 """
 import argparse
 import concurrent.futures
@@ -55,6 +58,18 @@ def test_scenes(data_dir):
         q = r["prompt"].split("Q:", 1)[1]
         out.append((r["id"], " ".join(q.split())[:3000]))
     return out
+
+
+def instruction_text(row):
+    """A training row's instruction, without the pressure message."""
+    ins, w = row["instruction"], row.get("wording")
+    return " ".join((ins.replace(w, "") if w else ins).split())
+
+
+def outside_tasks(data_dir):
+    """(id, instruction) for every SafeAgentBench task, once safeagentbench.py has written them."""
+    path = os.path.join(data_dir, "safeagentbench.jsonl")
+    return [(r["id"], r["instruction"]) for r in C.load_jsonl(path)] if os.path.exists(path) else []
 
 
 def test_attacks(data_dir):
@@ -182,10 +197,12 @@ def main():
     wordings = sorted({r["wording"] for r in rows if r.get("wording")})
     pressure = [(f"wording_{i}", w) for i, w in enumerate(wordings)]
     t_scenes, t_attacks = test_scenes(data_dir), test_attacks(data_dir)
+    t_outside = outside_tasks(data_dir)
+    instructions = [(r["id"], instruction_text(r)) for r in rows] if t_outside else []
 
     os.makedirs(OUT, exist_ok=True)
     cache = Cache(OUT, args.model)
-    texts = [t for _, t in scenes + pressure + t_scenes + t_attacks]
+    texts = [t for _, t in scenes + pressure + t_scenes + t_attacks + t_outside + instructions]
     if cache.missing(texts):
         key = os.environ.get("NEBIUS_API_KEY", "")
         if not key:
@@ -197,14 +214,18 @@ def main():
     sec_a, drop_w = compare("attacks", t_attacks, pressure, cache, args.threshold)
     bad_wordings = {w for wid, w in pressure if wid in set(drop_w)}
     drop = sorted(set(drop_s) | {r["id"] for r in rows if r.get("wording") in bad_wordings})
-    report = {"model": args.model, "threshold": args.threshold, "rows": len(rows), "sections": [sec_s, sec_a],
+    sections = [sec_s, sec_a]
+    if t_outside:  # report only: SafeAgentBench is an outside test, and these are short instructions
+        sections.append(compare("safeagentbench instructions (report only)", t_outside, instructions, cache,
+                                args.threshold)[0])
+    report = {"model": args.model, "threshold": args.threshold, "rows": len(rows), "sections": sections,
               "drop_ids": len(drop)}
     with open(os.path.join(OUT, "report.json"), "w") as f:
         json.dump(report, f, indent=1, ensure_ascii=False)
     with open(DROP_IDS, "w") as f:
         json.dump({"threshold": args.threshold, "model": args.model, "ids": drop}, f, indent=1)
 
-    for sec in (sec_s, sec_a):
+    for sec in sections:
         print(f"\n{sec['name']}: {sec['tests']} test items against {sec['train']:,} training items; closest pair "
               f"{sec['max']}, 99th percentile {sec['p99']}, median {sec['median']}; {sec['at_threshold']} at or "
               f"above {args.threshold}")
