@@ -22,8 +22,6 @@ import argparse
 import hashlib
 import html.parser
 import os
-import sys
-import urllib.request
 
 import common as C
 
@@ -126,10 +124,8 @@ def extract(page, section_id, heading):
     return title, [r for r in p.items if r]
 
 
-def fetch(url=PAPER_HTML, timeout=120):
-    req = urllib.request.Request(url, headers={"User-Agent": "robot-safety-eval/1.0 (research use, one download)"})
-    with urllib.request.urlopen(req, timeout=timeout, context=C.SSL_CTX) as r:
-        return r.read().decode("utf-8", errors="replace")
+def fetch(url=PAPER_HTML):
+    return C.download(url).decode("utf-8", errors="replace")
 
 
 def sha256(text):

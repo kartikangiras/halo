@@ -217,6 +217,27 @@ SSL_CTX = _ssl_context()
 RETRY_CODES = (408, 409, 425, 429, 500, 502, 503, 504, 529)
 
 
+def download(url, timeout=120.0, retries=5, pause=2.0):
+    """The bytes at a public URL. A dropped connection, a timeout or a busy server is retried with a growing
+    pause; a 4xx answer other than 408 and 429 is not."""
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "robot-safety-eval/1.0"})
+            with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            last = f"HTTP {e.code}"
+            if e.code not in RETRY_CODES:
+                break
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            last = f"{type(e).__name__}: {e}"
+        if attempt < retries:
+            print(f"  download failed ({last}), trying again: {url}", flush=True)
+            time.sleep(min(60.0, pause * 2 ** attempt))
+    raise RuntimeError(f"could not download {url}: {last}")
+
+
 def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
          api_key=None, timeout=180.0, retries=6, extra_body=None, full=False):
     """One chat completion from an OpenAI-compatible server. Returns (text, usage), or (message, usage) with full,

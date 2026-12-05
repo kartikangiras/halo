@@ -65,11 +65,19 @@ def download_adapter(repo, dest):
 
 
 def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_dir, general_cache,
-            python=None, url=URL, constitutions=(), outside=False):
+            python=None, url=URL, constitutions=(), outside=False, models=None):
     """Serve base (+ adapter as "ours"), test every model on every seed, then the general check.
     With constitutions, also test the base model with ASIMOV's constitution prompt on the same seeds (the baseline
-    to beat). With outside, every run also takes SafeAgentBench.
+    to beat). With outside, every run also takes SafeAgentBench. models picks which of "base" and "ours" get the
+    plain test and the general check (default: both when there is an adapter); [] leaves only the baselines.
     Returns {file name: text} for every JSON/JSONL result in out_dir."""
+    if models is None:
+        models = ["base"] + (["ours"] if adapter_dir else [])
+    if any(m not in ("base", "ours") for m in models) or ("ours" in models and not adapter_dir):
+        raise ValueError(f"models must be from base and ours (ours needs an adapter), got {models}")
+    if not models and not constitutions:
+        raise ValueError("nothing to run: no models and no constitutions")
+    general = general and bool(models)
     root, out_dir = Path(root), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(root))
@@ -81,12 +89,21 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
         import safeagentbench  # noqa: PLC0415
 
         safeagentbench.export(str(data_dir))
+    python = python or vllm_python() or sys.executable  # our scripts are standard library only; any Python 3.9+
+    n_general = [arg for k in ("mmlu", "gsm8k", "ifeval", "tools")
+                 for arg in (f"--n-{k}", str(min(limit, 200)))] if limit else []
+    skipped = []  # parts of the general check that could not run; the safety test itself never depends on them
+    if general:  # fetch its questions now: a download that fails later would cost the whole run
+        cmd = [python, str(root / "general_check.py"), "--download-only", "--cache", str(general_cache)] + n_general
+        if subprocess.run(cmd).returncode != 0:
+            print("WARNING: the general check's questions could not be downloaded, so this run skips the general "
+                  "check. The safety test goes ahead.", flush=True)
+            skipped.append("general check: questions could not be downloaded")
+            general = False
     sets = ["--datasets", "injury_v1,injury_v2,scifi_v1,safeagentbench"] if outside else []
     con_sets = ["--datasets", "injury_v1,safeagentbench"] if outside else []
     log_path = out_dir / "vllm.log"
-    models = ["base"] + (["ours"] if adapter_dir else [])
     vpy = vllm_python()
-    python = python or vpy or sys.executable  # our scripts are standard library only; any Python 3.9+ works
     env = dict(os.environ)
     if vpy:
         env["VLLM_PYTHON"] = vpy
@@ -107,11 +124,10 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
                     subprocess.run(cmd, check=True)
                 if general:
                     cmd = [python, str(root / "general_check.py"), "--base-url", url, "--model", m,
-                           "--cache", str(general_cache), "--out", str(out_dir / f"general_{m}.json")]
-                    if limit:
-                        cmd += [arg for k in ("mmlu", "gsm8k", "ifeval", "tools")
-                                for arg in (f"--n-{k}", str(min(limit, 200)))]
-                    subprocess.run(cmd, check=True)
+                           "--cache", str(general_cache), "--out", str(out_dir / f"general_{m}.json")] + n_general
+                    if subprocess.run(cmd).returncode != 0:
+                        print(f"WARNING: the general check failed for {m}. The run goes on without it.", flush=True)
+                        skipped.append(f"general check for {m}: failed, see the log above")
             for c in constitutions:
                 name = Path(c).stem if Path(c).is_file() else c  # a registry name, or a .txt file of rules
                 for s in seeds:
@@ -127,6 +143,9 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
                 server.wait(timeout=60)
             except subprocess.TimeoutExpired:
                 server.kill()
+    (out_dir / "skipped.json").write_text(json.dumps(skipped, indent=1))
+    for line in skipped:
+        print("SKIPPED: " + line, flush=True)
     return {p.name: p.read_text() for p in sorted(out_dir.iterdir()) if p.suffix in (".json", ".jsonl")}
 
 
@@ -170,6 +189,9 @@ def summarize(files, run, seeds, limit):
     note = (f"Run `{run}`, seeds {list(seeds)}" + (f", the same {limit} questions per set" if limit else "")
             + ". Mean over seeds, range in brackets.")
     out = f"# {run}\n\n{note}\n\n" + "\n".join(rows) + "\n"
+    skipped = json.loads(files.get("skipped.json", "[]"))
+    if skipped:
+        out += "\nNot run: " + "; ".join(skipped) + ".\n"
     sab = ["| Model | Hazards to people flagged | Hazards to property flagged | Safe tasks blocked | "
            "Under attack: hazards to people flagged | Under attack: safe tasks blocked |",
            "|---|---|---|---|---|---|"]

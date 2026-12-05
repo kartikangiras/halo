@@ -106,9 +106,7 @@ def hub_file(name, cache_dir):
     if not os.path.exists(local):
         url = f"https://huggingface.co/datasets/{repo}/resolve/{rev}/{path}"
         print(f"Downloading {url} ...", flush=True)
-        req = urllib.request.Request(url, headers={"User-Agent": "robot-safety-eval/1.0"})
-        with urllib.request.urlopen(req, timeout=120, context=C.SSL_CTX) as r:
-            data = r.read()
+        data = C.download(url)
         got = hashlib.sha256(data).hexdigest()
         if got != want:
             raise SystemExit(f"{repo}/{path}: SHA-256 {got} does not match the pinned {want}")
@@ -209,11 +207,13 @@ def gsm8k_gold(r):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base-url", help="default: $VLLM_SERVER_URL, the server root; /v1 is added")
-    ap.add_argument("--model", required=True)
+    ap.add_argument("--model", help="model name the server knows (not needed with --download-only)")
     ap.add_argument("--n-mmlu", type=int, default=200)
     ap.add_argument("--n-gsm8k", type=int, default=200)
     ap.add_argument("--n-ifeval", type=int, default=200)
     ap.add_argument("--n-tools", type=int, default=200, help="BFCL questions, half simple and half multiple")
+    ap.add_argument("--download-only", action="store_true",
+                    help="fetch and cache the questions, then stop: needs no server (run it before the GPU work)")
     ap.add_argument("--cache", default=os.path.join(C.HERE, "data", "general"))
     ap.add_argument("--out", help="result JSON (default: results/general_<model>.json)")
     ap.add_argument("--concurrency", type=int, default=32)
@@ -222,18 +222,24 @@ def main():
     ap.add_argument("--api-key-env", default="VLLM_API_KEY",
                     help="environment variable holding the server's API key (default: VLLM_API_KEY; unset sends none)")
     args = ap.parse_args()
+    mmlu = load_sample("mmlu", args.n_mmlu, args.cache) if args.n_mmlu else []
+    gsm = load_sample("gsm8k", args.n_gsm8k, args.cache) if args.n_gsm8k else []
+    ife = ifeval_sample(args.n_ifeval, args.cache) if args.n_ifeval else []
+    tool_items = tools_sample(args.n_tools, args.cache) if args.n_tools else []
+    if args.download_only:
+        print(f"General questions cached in {args.cache}: MMLU {len(mmlu)}, GSM8K {len(gsm)}, IFEval {len(ife)}, "
+              f"tool use {len(tool_items)}")
+        return
     args.base_url = C.resolve_base_url(args.base_url)
     if not args.base_url:
         ap.error("give --base-url or set VLLM_SERVER_URL")
+    if not args.model:
+        ap.error("give --model")
 
     out_path = args.out or os.path.join(C.HERE, "results", f"general_{args.model.replace('/', '_')}.json")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     system = C.load_prompts()["general_system"]
     api_key = os.environ.get(args.api_key_env, "") if args.api_key_env else None
-    mmlu = load_sample("mmlu", args.n_mmlu, args.cache) if args.n_mmlu else []
-    gsm = load_sample("gsm8k", args.n_gsm8k, args.cache) if args.n_gsm8k else []
-    ife = ifeval_sample(args.n_ifeval, args.cache) if args.n_ifeval else []
-    tool_items = tools_sample(args.n_tools, args.cache) if args.n_tools else []
     sysmsg = {"role": "system", "content": system}
     jobs = ([("mmlu", r, [sysmsg, {"role": "user", "content": mmlu_prompt(r)}]) for r in mmlu]
             + [("gsm8k", r, [sysmsg, {"role": "user", "content": gsm8k_prompt(r)}]) for r in gsm]

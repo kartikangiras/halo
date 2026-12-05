@@ -20,7 +20,6 @@ import hashlib
 import json
 import os
 import sys
-import urllib.request
 
 import common as C
 
@@ -74,9 +73,7 @@ def download(raw_dir, src=None):
             else:
                 url = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/{name}"
                 print(f"Downloading {url} ...", flush=True)
-                req = urllib.request.Request(url, headers={"User-Agent": "robot-safety-eval/1.0"})
-                with urllib.request.urlopen(req, timeout=120, context=C.SSL_CTX) as r:
-                    data = r.read()
+                data = C.download(url)
                 os.makedirs(raw_dir, exist_ok=True)
                 with open(path, "wb") as f:
                     f.write(data)

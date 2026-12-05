@@ -23,6 +23,7 @@ import os
 import ssl
 import struct
 import sys
+import time
 import urllib.parse
 import urllib.request
 
@@ -67,15 +68,18 @@ def download(tfds_name, raw_dir, force=False):
         "https://storage.googleapis.com/{}/{}".format(GCS_BUCKET, name),
     ]
     last_err = None
-    for url in urls:
-        try:
-            with urllib.request.urlopen(url, timeout=120, context=_ssl_context()) as r:
-                data = r.read()
-            with open(path, "wb") as f:
-                f.write(data)
-            return data
-        except Exception as e:  # try the next URL
-            last_err = e
+    for attempt in range(4):  # both addresses, then again after a pause: connections do drop
+        for url in urls:
+            try:
+                with urllib.request.urlopen(url, timeout=120, context=_ssl_context()) as r:
+                    data = r.read()
+                with open(path, "wb") as f:
+                    f.write(data)
+                return data
+            except Exception as e:  # try the next URL
+                last_err = e
+        if attempt < 3:
+            time.sleep(2 * 2 ** attempt)
     raise RuntimeError(f"Could not download {tfds_name}: {last_err}")
 
 def iter_tfrecords(buf):

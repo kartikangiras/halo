@@ -33,7 +33,7 @@ gradient_checkpointing_kwargs:
   use_reentrant: false
 learning_rate: 1.0e-04
 lr_scheduler_type: cosine
-warmup_ratio: 0.03
+warmup_steps: 0.03                    # below 1 is a share of the run: 3%. Halo has no warmup_ratio
 
 # --- Sequence length ---
 max_length: 2048                      # well above the longest row, so no answer is cut

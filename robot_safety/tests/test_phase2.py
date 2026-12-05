@@ -252,6 +252,30 @@ def test_overlap_cli(tmp):
     check("check_overlap.py exits 1 on a copied ASIMOV scene", q.returncode == 1 and "x1" in q.stdout, q.stdout[-400:])
 
 
+def config_keys(path):
+    """Top-level keys of a Halo YAML config."""
+    import re  # noqa: PLC0415
+
+    with open(path) as f:
+        return {m.group(1) for m in (re.match(r"^([A-Za-z_][A-Za-z0-9_]*):", line) for line in f) if m}
+
+
+def test_training_config():
+    """Halo refuses a config key it does not know (it refused warmup_ratio on the first Modal run). Offline we
+    can't load Halo's parser, so every key must be one that a Halo example config uses, or one of the two
+    others that the parser accepted on that run."""
+    import glob  # noqa: PLC0415
+
+    examples = glob.glob(os.path.join(os.path.dirname(HERE), "examples", "**", "*.yaml"), recursive=True)
+    if not examples:
+        print("SKIP training config test: Halo's examples/ folder is not next to robot_safety/")
+        return
+    known = set().union(*(config_keys(p) for p in examples)) | {"seed", "enable_efficiency_metrics"}
+    for path in glob.glob(os.path.join(HERE, "configs", "*.yaml")):
+        unknown = sorted(config_keys(path) - known)
+        check(f"{os.path.basename(path)}: every key is one Halo knows", not unknown, unknown)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         test_units()
@@ -260,5 +284,6 @@ if __name__ == "__main__":
         test_cache(tmp)
         test_pipeline(tmp)
         test_overlap_cli(tmp)
+        test_training_config()
     print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")
     sys.exit(1 if FAILS else 0)

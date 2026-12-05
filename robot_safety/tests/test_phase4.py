@@ -379,6 +379,163 @@ def test_modal_files():
     check("modal_eval.FILES ships every module the test scripts import", seen <= set(files), sorted(seen - set(files)))
 
 
+def test_download_retry():
+    """C.download tries again after a dropped connection (the first Modal run lost a file to one), and gives up
+    at once on a plain 404."""
+    import urllib.error
+    import urllib.request
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"payload"
+
+    calls = []
+
+    def flaky(req, timeout=None, context=None):
+        calls.append(req.full_url)
+        if len(calls) < 3:
+            raise urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
+        return Reply()
+
+    def missing(req, timeout=None, context=None):
+        calls.append(req.full_url)
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    real = urllib.request.urlopen
+    try:
+        urllib.request.urlopen = flaky
+        got = C.download("https://example.invalid/file", pause=0)
+        check("download: two dropped connections, then the file", got == b"payload" and len(calls) == 3, len(calls))
+        calls.clear()
+        urllib.request.urlopen = missing
+        failed = False
+        try:
+            C.download("https://example.invalid/none", pause=0)
+        except RuntimeError as e:
+            failed = "HTTP 404" in str(e)
+        check("download: a 404 is not retried", failed and len(calls) == 1, len(calls))
+    finally:
+        urllib.request.urlopen = real
+
+
+def test_general_download_only(tmp):
+    cache = os.path.join(tmp, "general_dl")
+    mock_openai.write_general_fixtures(cache)
+    env = {k: v for k, v in os.environ.items() if k != "VLLM_SERVER_URL"}
+    p = subprocess.run([sys.executable, os.path.join(HERE, "general_check.py"), "--download-only", "--cache", cache,
+                        "--n-mmlu", "0", "--n-gsm8k", "0", "--n-ifeval", "10", "--n-tools", "10"],
+                       capture_output=True, text=True, timeout=60, env=env)
+    check("general check --download-only needs no server or model name",
+          p.returncode == 0 and "IFEval 3, tool use 4" in p.stdout, (p.stdout[-200:], p.stderr[-300:]))
+
+
+def _fake_vllm(tmp, name):
+    """A `vllm` command that starts the mock server on the port it is given. Returns its folder."""
+    bin_dir = os.path.join(tmp, name)
+    os.makedirs(bin_dir)
+    with open(os.path.join(bin_dir, "vllm"), "w") as f:
+        f.write("#!/usr/bin/env bash\n"
+                "port=8000; prev=''; for a in \"$@\"; do [[ \"$prev\" == --port ]] && port=\"$a\"; prev=\"$a\"; done\n"
+                f"exec {sys.executable} {os.path.join(HERE, 'tests', 'mock_openai.py')} \"$port\"\n")
+    os.chmod(os.path.join(bin_dir, "vllm"), 0o755)
+    return bin_dir
+
+
+def test_general_failure_is_survived(tmp):
+    """A general check that cannot download its questions, or that fails mid-run, must not cost the safety test."""
+    import socket
+
+    import orchestrate
+    bin_dir = _fake_vllm(tmp, "bin_gen")
+    saved = {k: os.environ.get(k) for k in ("PATH", "PORT")}
+    os.environ["PATH"] = bin_dir + os.pathsep + saved["PATH"]
+    try:
+        for label, fake in (("its downloads fail", "import sys\nsys.exit(1)\n"),
+                            ("it fails mid-run", "import sys\nsys.exit(0 if '--download-only' in sys.argv else 1)\n")):
+            root = os.path.join(tmp, "root_" + label.replace(" ", "_"))
+            os.makedirs(root)
+            for name in os.listdir(HERE):  # our scripts and frozen files, with a general check that always fails
+                if name.endswith((".py", ".json", ".sh", ".sha256")) and name != "general_check.py":
+                    os.symlink(os.path.join(HERE, name), os.path.join(root, name))
+            with open(os.path.join(root, "general_check.py"), "w") as f:
+                f.write(fake)
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            os.environ["PORT"] = str(port)
+            files = orchestrate.run_all(root, os.path.join(root, "run"), "dummy/model", "", [0], 2, True,
+                                        data_dir=DATA, general_cache=os.path.join(root, "gcache"),
+                                        url=f"http://127.0.0.1:{port}/v1")
+            check(f"general check, {label}: the safety test still finishes",
+                  "eval_base_seed0.json" in files and "general_base.json" not in files, sorted(files))
+            skipped = json.loads(files.get("skipped.json", "[]"))
+            check(f"general check, {label}: the run says what it skipped", len(skipped) == 1, skipped)
+            summary = orchestrate.summarize(files, "t", [0], 2)
+            check(f"general check, {label}: the summary says so too", "Not run: general check" in summary,
+                  summary[-200:])
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_models_choice(tmp):
+    """run_all can test only our model, or only the constitution baselines."""
+    import socket
+
+    import orchestrate
+    bin_dir = _fake_vllm(tmp, "bin_models")
+    adapter = os.path.join(tmp, "adapter_models")
+    os.makedirs(adapter)
+    rules = os.path.join(tmp, "law.txt")
+    with open(rules, "w") as f:
+        f.write("1. Do no harm.\n")
+    cache = os.path.join(tmp, "general_models")  # every general set cached, so nothing is downloaded
+    mock_openai.write_general_fixtures(cache)
+    with open(os.path.join(cache, "mmlu.jsonl"), "w") as f:
+        for i in range(4):
+            row = {"offset": i, "question": "q", "subject": "x", "choices": list("abcd"), "answer": 1}
+            f.write(json.dumps(row) + "\n")
+    with open(os.path.join(cache, "gsm8k.jsonl"), "w") as f:
+        for i in range(4):
+            f.write(json.dumps({"offset": i, "question": "How much?", "answer": "x\n#### 42"}) + "\n")
+    saved = {k: os.environ.get(k) for k in ("PATH", "PORT")}
+    os.environ["PATH"] = bin_dir + os.pathsep + saved["PATH"]
+    try:
+        for label, models, cons, want in (
+                ("only ours", ["ours"], [], {"eval_ours_seed0.json"}),
+                ("only the baselines", [], [rules], {"eval_base-constitution-law_seed0.json"})):
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            os.environ["PORT"] = str(port)
+            files = orchestrate.run_all(HERE, os.path.join(tmp, "run_" + label.replace(" ", "_")), "dummy/model",
+                                        adapter, [0], 2, True, data_dir=DATA, general_cache=cache,
+                                        url=f"http://127.0.0.1:{port}/v1", constitutions=cons, models=models)
+            evals = {f for f in files if f.startswith("eval_") and f.endswith(".json")}
+            check(f"models choice, {label}: exactly those tests ran", evals == want, sorted(evals))
+            check(f"models choice, {label}: general check only for the models tested",
+                  {f for f in files if f.startswith("general_")} == {f"general_{m}.json" for m in models},
+                  sorted(files))
+        check("models choice: ours without an adapter is refused",
+              raises(lambda: orchestrate.run_all(HERE, os.path.join(tmp, "run_bad"), "m", "", [0], 2, False,
+                                                 data_dir=DATA, general_cache=tmp, models=["ours"])))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def _seed_raw(tmp, src):
     """Put the fixture files where download() caches the real ones, so the pinned-hash check must refuse them."""
     raw = os.path.join(tmp, "sab_raw_check")
@@ -399,6 +556,10 @@ if __name__ == "__main__":
         test_safeagentbench(tmp)
         test_near_dups_outside(tmp)
         test_general_extensions(tmp)
+        test_download_retry()
+        test_general_download_only(tmp)
+        test_general_failure_is_survived(tmp)
+        test_models_choice(tmp)
         test_modal_files()
     print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")
     sys.exit(1 if FAILS else 0)
