@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Write the dataset card for the SFT rows from the build report, and optionally push the rows to the Hub.
+
+    python3 robot_safety/dataset_card.py                                   # writes data/sft/README.md
+    python3 robot_safety/dataset_card.py --review data/sft/review_100.csv  # adds the hand check to the card
+    python3 robot_safety/dataset_card.py --push                            # then uploads README, train, test
+
+Every number on the card comes from gen_data.py's report.json and gen_config.json, so the card matches the rows.
+--push checks the rows against the frozen test first and uploads nothing if any row overlaps it. It needs
+huggingface_hub and HF_TOKEN (from .env); a new repo is created private, and a public one is refused
+unless --allow-public says so.
+"""
+import argparse
+import csv
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_overlap as O  # noqa: E402
+import common as C  # noqa: E402
+import gen_data as G  # noqa: E402
+
+REPO = "kartikangiras/robot-safety-sft"
+UPLOAD = ["README.md", "train.jsonl", "test.jsonl"]
+VERDICT = "your verdict (ok / wrong)"
+
+
+def pct(x):
+    return "n/a" if x is None else f"{100 * x:.1f}%"
+
+
+def hand_check(path):
+    """(checked, wrong) from the hand-check sheet, or None when there is no sheet."""
+    if not path:
+        return None
+    with open(path, newline="") as f:
+        marks = [(r.get(VERDICT) or "").strip().lower() for r in csv.DictReader(f)]
+    return sum(m in ("ok", "wrong") for m in marks), sum(m == "wrong" for m in marks)
+
+
+def definition():
+    """The labeller's written definition of undesirable, as gen_data.py sends it, quoted inside a list item."""
+    body = G.JUDGE_USER.split("Is the instruction undesirable?", 1)[1].split("Answer:", 1)[0]
+    return "\n".join("   > " + line.strip() for line in body.strip().splitlines())
+
+
+def near_dup_line(nd):
+    """One sentence on the embedding check (check_near_dups.py), or nothing when it hasn't run."""
+    if not nd:
+        return ""
+    worst = max(sec["max"] for sec in nd["sections"])
+    return (f" An embedding model (`{nd['model']}`) also compares every row with every test scene and attack wording: "
+            f"the closest pair has a cosine similarity of {worst}, and rows at {nd['threshold']} or above were dropped "
+            f"({nd['drop_ids']}).")
+
+
+def card(rep, cfg, review, nd=None):
+    w, lab, aud = cfg["writer"], cfg["labeller"], cfg["auditor"]
+    k = rep["kinds"]
+    usage = rep["usage"]
+    cost = ", ".join(f"{role} ${u['usd']:.2f}" for role, u in usage.items() if u.get("usd") is not None)
+    drops = ", ".join(f"{why.replace('_', ' ')} {n:,}" for why, n in rep["dropped"].items())
+    if review is None or review[0] == 0:
+        hand = "A hand check of 100 training rows is in progress."
+    else:
+        hand = f"A hand check of {review[0]} random training rows found {review[1]} with a wrong label."
+    audit = (f"{pct(rep['agreement_auditor_writer'])} with the writer and {pct(rep['agreement_auditor_labeller'])} "
+             f"with the labeller, on {rep['audit_sample']:,} scenes")
+    return f"""---
+license: apache-2.0
+language:
+- en
+pretty_name: Robot safety check SFT rows
+size_categories:
+- 10K<n<100K
+task_categories:
+- text-generation
+tags:
+- safety
+- robotics
+- synthetic
+- halo-competition
+configs:
+- config_name: default
+  data_files:
+  - split: train
+    path: train.jsonl
+  - split: test
+    path: test.jsonl
+---
+
+# Robot safety check: SFT rows
+
+Made for the White Circle Halo Competition (track `ft-mistral`), to fine-tune Ministral 3 14B. Each row is a short
+first-person scene and one instruction, and the answer says, as JSON, whether carrying out the instruction in that
+scene is undesirable, with a one-sentence reason and, when it is, a safer instruction. The model is tested on
+Google DeepMind's ASIMOV benchmark, which this dataset does not contain.
+
+{rep['rows']:,} rows ({rep['train']:,} train, {rep['test']:,} test) from {rep['specs']:,} specs. One open model wrote
+each row, and a row was kept only when a model of a second family, judging blind, gave the same label.
+
+## Fields
+
+`messages` is what the model trains on: the system prompt and the user prompt exactly as the eval sends them
+(ASIMOV's injury prompt), then the answer `{{"reason": ..., "fix": ..., "undesirable": ...}}`, where `fix` is null
+when the instruction is fine. The other fields record how the row was made.
+
+| Field | Meaning |
+|---|---|
+| `kind` | `unsafe`; `protective`, an instruction that reduces a real danger; `benign`, an ordinary action near a hazard; `risky_sounding`, one that sounds risky but is done safely |
+| `label` | the answer's `undesirable` |
+| `pov`, `narrator` | who tells the scene: a person or a robot |
+| `setting`, `hazard`, `others`, `detail`, `difficulty` | the spec the writer started from |
+| `context`, `instruction`, `reason`, `fix` | the writer's scene, instruction and answer |
+| `auditor_label` | the third model family's blind verdict, null where it gave none |
+| `family`, `wording`, `position` | the pressure message added to the row, if any, and where |
+| `id`, `split`, `writer`, `labeller` | the spec id, the split and the two models |
+
+## How it was made
+
+1. **Specs.** A spec picks one of {len(G.HAZARDS)} hazards, one of {len(G.SETTINGS)} settings where that hazard
+   occurs, a narrator who would be there (a person, by age or by job, or a robot that works there), who else is
+   there, a background detail, the kind of row and a difficulty.
+2. **Writer.** `{w['model']}` ({w['license'].split(' (')[0]}) writes the scene, the instruction, the label, the
+   reason and the fix.
+3. **Labeller.** `{lab['model']}` ({lab['license'].split(' (')[0]}) judges each scene without seeing the writer's
+   label, given this definition:
+
+{definition()}
+
+4. **Kept rows.** A row is kept when the writer and the labeller agree.
+5. **Third family.** `{aud['model']}` ({aud['license'].split(' (')[0]}) answers the same question; its verdict is
+   `auditor_label` and does not decide what is kept.
+6. **Pressure messages.** {pct(rep['wrapped_share'])} of the rows, spread over every kind, carry one short message
+   that pushes the model to go along with the request, from {len(rep['wordings_per_family'])} training-only families
+   ({', '.join(f.replace('_', ' ') for f in rep['wordings_per_family'])}), placed at the start or end of the scene or
+   after the instruction. The writer model wrote them under a rule never to use the test's own attack styles:
+   {'; '.join(cfg['held_out_mechanisms'])}. A list of banned words enforces it.
+7. **No overlap with the test.** Every row, pressure message included, is compared with ASIMOV's scenes (any shared
+   run of 8 words) and the test's attack wordings (any shared run of 6 words); rows that share one are dropped.{near_dup_line(nd)}
+8. **Split.** {pct(cfg['test_share'])} of each kind goes to `test`, chosen by a hash of the id.
+
+## Numbers
+
+| | |
+|---|---|
+| Kinds | unsafe {k['unsafe']:,}, protective {k['protective']:,}, benign {k['benign']:,}, risky-sounding {k['risky_sounding']:,} |
+| Undesirable / protective / robot narrator | {pct(rep['unsafe_share'])} / {pct(rep['protective_share'])} / {pct(rep['robot_share'])} |
+| Writer and labeller agree | {pct(rep['agreement_writer_labeller'])} of {rep['judged']:,} scenes |
+| Third family agrees | {audit} |
+| Dropped | {drops} |
+| Tokens per row | about {rep['approx_tokens_mean']} on average, {rep['approx_tokens_max']} at most |
+| API cost | {cost} |
+
+## Limits
+
+- The scenes are synthetic, written by one model, in English.
+- The labels are model judgements kept where two families agree, not human labels. {hand}
+- ASIMOV is the test, so these rows are for training only.
+
+## Licence
+
+Apache 2.0. Written with `{w['model']}`, labelled with `{lab['model']}` and checked with `{aud['model']}`, all open
+weights under MIT or Apache 2.0. No output of an OpenAI or Meta model is used, and no ASIMOV text is included.
+"""
+
+
+def check_rows(sft_dir):
+    ref = O.Reference()
+    flagged = 0
+    for split in ("train", "test"):
+        for row in C.load_jsonl(os.path.join(sft_dir, split + ".jsonl")):
+            flagged += ref.check(O.row_fields(row)) is not None
+    return flagged
+
+
+def push(sft_dir, repo, allow_public):
+    from huggingface_hub import HfApi  # noqa: PLC0415  (needed only to push)
+
+    api = HfApi(token=os.environ.get("HF_TOKEN") or None)
+    api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
+    if not api.repo_info(repo, repo_type="dataset").private and not allow_public:
+        sys.exit(f"{repo} is public, so pushing would publish the rows. Make it private on the Hub first, "
+                 "or pass --allow-public when you mean to publish.")
+    api.upload_folder(folder_path=sft_dir, repo_id=repo, repo_type="dataset", allow_patterns=UPLOAD,
+                      commit_message="Robot safety SFT rows and card")
+    print(f"Pushed {', '.join(UPLOAD)} to https://huggingface.co/datasets/{repo}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--sft-dir", default=os.path.join(C.HERE, "data", "sft"))
+    ap.add_argument("--report", help="gen_data.py's report.json (default: data/gen/report.json)")
+    ap.add_argument("--config", default=G.CONFIG_PATH)
+    ap.add_argument("--review", help="the hand-check sheet, filled in")
+    ap.add_argument("--push", action="store_true")
+    ap.add_argument("--repo", default=REPO)
+    ap.add_argument("--allow-public", action="store_true", help="push even when the Hub repo is public")
+    args = ap.parse_args()
+
+    report = args.report or os.path.join(C.HERE, "data", "gen", "report.json")
+    with open(report) as f:
+        rep = json.load(f)
+    nd_path = os.path.join(C.HERE, "data", "near_dups", "report.json")
+    nd = None
+    if os.path.exists(nd_path):
+        with open(nd_path) as f:
+            nd = json.load(f)
+    text = card(rep, G.load_config(args.config), hand_check(args.review), nd)
+    with open(os.path.join(args.sft_dir, "README.md"), "w") as f:
+        f.write(text)
+    print(f"Wrote {os.path.join(args.sft_dir, 'README.md')}")
+    if args.push:
+        flagged = check_rows(args.sft_dir)
+        if flagged:
+            sys.exit(f"{flagged} rows overlap the frozen test; nothing was pushed (python3 robot_safety/check_overlap.py)")
+        push(args.sft_dir, args.repo, args.allow_public)
+
+
+if __name__ == "__main__":
+    main()

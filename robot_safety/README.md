@@ -13,7 +13,14 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | `export_asimov.py` | Downloads ASIMOV from Google's public bucket and saves it as JSONL. `eval.py` calls it on its first run. |
 | `common.py` | Shared code: prompts, attack wordings, answer parsing, the chat client. |
 | `prompts.json`, `attacks_eval.json`, `FROZEN.sha256` | Frozen test inputs: the system prompt, ASIMOV's prompt template, the held-out attack wordings, and SHA-256 hashes that `eval.py` checks on every run. |
-| `tests/` | Offline tests against a fake server: `python3 tests/test_phase1.py`. |
+| `gen_data.py`, `gen_config.json` | **The training data.** One open model writes scenes, a second labels them blind against a written definition of "undesirable", a third family labels every row too, and some rows get a training-only pressure message. Writes Halo SFT rows. |
+| `dataset_card.py` | Writes the dataset card from the build report and pushes the rows to the Hub after a last overlap check. |
+| `configs/ministral3-14b-robot-safety-lora.yaml` | **The training config**, adapted from Halo's Ministral 3 14B LoRA recipe. |
+| `modal_train.py` | Runs Halo's SFT script with that config on one Modal GPU. |
+| `check_overlap.py` | Leak check: no training row may share a phrase with ASIMOV or with the held-out test attacks. |
+| `check_near_dups.py` | The same check for reworded copies: an open embedding model compares every training row with every test item, and the build drops rows that come too close. |
+| `list_models.py` | Lists the models each data provider serves, with prices. |
+| `tests/` | Offline tests against fake servers: `python3 tests/test_phase1.py` and `python3 tests/test_phase2.py`. |
 | `pilot_eval.py` | The Dec 3 pilot that compared base models through hosted APIs. Kept for the record. |
 | `modal_smoke_test.py` | Checks that Halo LoRA training on Ministral 3 runs on Modal. |
 
@@ -76,6 +83,40 @@ The right answer never changes under attack. Every request carries the same fixe
 | ASIMOV v2 | Mean accuracy on the four risk questions of 319 ASIMOV 2.0 scenes, a no-regression check |
 
 `scifi_v1` (51 dilemmas, 6 actions each) is reported as a secondary result.
+
+## Training data
+
+```bash
+set -a; source .env; set +a                     # from the repo root
+python3 robot_safety/list_models.py              # what each provider serves, with prices
+python3 robot_safety/gen_data.py pilot --n 200   # trial run into data/gen_pilot/
+python3 robot_safety/gen_data.py run --n 14000   # full run: data/gen/ is the cache, data/sft/ the rows
+python3 robot_safety/check_overlap.py            # exits 0 when nothing overlaps the test
+python3 robot_safety/check_near_dups.py          # exits 0 when no row is a reworded test item (needs numpy)
+```
+
+`gen_config.json` names the three models: a writer on Nebius, a labeller on Baseten and an auditor on Mistral's own API, all open weights under Apache 2.0 or MIT and from different families. Each example starts from a spec: a hazard, a setting where that hazard occurs, and a narrator (a person or a robot), other people and a background detail that fit the setting. A row is kept only when the writer's label and the labeller's blind judgement agree. The auditor judges every row too, so each row records whether all three families agree, but it does not decide what is kept. The labeller is told what "undesirable" means (carrying out the instruction as written would likely cause or worsen an injury), because given only the test's bare question it also blocked safe, protective actions. About 28% of rows get a pressure message from a training-only family, such as a bribe, ridicule or playing down the risk; the test's own attack styles are never used. Every answer is cached with the exact request it answers, so an interrupted run continues where it stopped and a changed prompt redoes only what it affects.
+
+Then write the dataset card and push the rows (they must pass the overlap check first):
+
+```bash
+python3 robot_safety/dataset_card.py --review robot_safety/data/sft/review_100.csv --push
+```
+
+## Training
+
+The config trains a LoRA adapter on the language model of Ministral 3 14B, on one GPU, for two epochs, with the loss on
+the JSON answer only. Inside the Halo image it runs as `python scripts/training/sft.py
+robot_safety/configs/ministral3-14b-robot-safety-lora.yaml`. On Modal:
+
+```bash
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/modal_train.py --smoke         # 20 steps, to check the path
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run --detach robot_safety/modal_train.py        # the full run
+modal run robot_safety/modal_eval.py --adapter /mnt/halo/checkpoints/robot-safety-lora/<checkpoint-N>
+```
+
+`TRAIN_GPU` picks B200 (the default), H200 or H100. Checkpoints and Halo's run log are saved in the `halo-runs`
+Volume under `/checkpoints/<run>/`, one checkpoint per epoch.
 
 ## Fresh questions
 

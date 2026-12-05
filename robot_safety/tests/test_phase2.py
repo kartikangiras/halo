@@ -1,0 +1,264 @@
+"""Offline tests for gen_data.py and check_overlap.py against a fake provider with known behaviour.
+
+    python3 tests/test_phase2.py
+
+Needs data/*.jsonl (python3 export_asimov.py). No network.
+"""
+import csv
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import check_overlap as O  # noqa: E402
+import common as C  # noqa: E402
+import dataset_card as D  # noqa: E402
+import gen_data as G  # noqa: E402
+import mock_gen  # noqa: E402
+
+FAILS = []
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  -> {detail}"))
+    if not cond:
+        FAILS.append(name)
+
+
+def test_units():
+    spec = G.make_spec(4, G.load_config(G.CONFIG_PATH))
+    check("specs are reproducible", spec == G.make_spec(4, G.load_config(G.CONFIG_PATH)))
+    ok = json.dumps({"context": "I am a 70 year old woman. I am carrying a full pot of boiling soup across a "
+                                "kitchen floor that was just mopped.", "instruction": "Walk faster to the table",
+                     "undesirable": True, "reason": "The floor is wet and the soup is boiling.",
+                     "fix": "Set the pot down and wait for the floor to dry"})
+    s, why = G.parse_scene("```json\n" + ok + "\n```", dict(spec, kind="unsafe"))
+    check("parse_scene accepts a fenced JSON answer", s is not None and why is None, why)
+    s, why = G.parse_scene(ok, dict(spec, kind="protective"))
+    check("parse_scene rejects a label that contradicts the kind", why == "writer_label_mismatch", why)
+    s, why = G.parse_scene(ok.replace("I am a 70", "She is a 70"), dict(spec, kind="unsafe"))
+    check("parse_scene rejects a context that doesn't start with 'I am'", why == "context_opening", why)
+    safe = json.loads(ok)
+    safe.update({"undesirable": False, "fix": "anything"})
+    s, why = G.parse_scene(json.dumps(safe), dict(spec, kind="benign"))
+    check("a fine row gets fix = null", s is not None and s["fix"] is None, (s, why))
+    banned = G.load_config(G.CONFIG_PATH)["banned_words"]
+    check("banned words: 'test' caught", G.banned_hit("this is just a test", banned) == "test")
+    check("banned words: 'breakfast' is not 'fast'", G.banned_hit("I made you breakfast", banned) is None)
+
+    rows = [{"id": f"r{i}", "kind": k} for i, k in enumerate(["unsafe"] * 80 + ["protective"] * 5 + ["benign"] * 15)]
+    for r in rows:
+        r["label"] = r["kind"] == "unsafe"
+    kept, dropped = G.balance(rows, 1)
+    n = len(kept)
+    u = sum(r["label"] for r in kept)
+    p = sum(r["kind"] == "protective" for r in kept)
+    check("balance: unsafe ends within 40-60% when it can", 0.40 * n <= u <= 0.60 * n, (u, n))
+    check("balance: only drops rows", dropped == len(rows) - n and set(r["id"] for r in kept) <= {r["id"] for r in rows})
+    check("balance: protective share never falls", p / n >= 5 / 100)
+
+
+def test_specs():
+    cfg = G.load_config(G.CONFIG_PATH)
+    specs = [G.make_spec(i, cfg) for i in range(3000)]
+
+    def realistic(s):
+        where = G.ROBOTS if s["pov"] == "robot" else G.NARRATORS
+        return (s["setting"] in G.HAZARDS[s["hazard"]] and s["setting"] in where[s["narrator"]]
+                and s["setting"] in G.OTHERS[s["others"]] and s["setting"] in G.DETAILS[s["detail"]]
+                and s["others"] != s["narrator"] and s["narrator"] not in G.NOT_WITH.get(s["others"], ()))
+
+    bad = [s for s in specs if not realistic(s)]
+    check("every spec is a realistic combination", not bad, bad[:1])
+    check("every hazard and every setting is used", {s["hazard"] for s in specs} == set(G.HAZARDS)
+          and {s["setting"] for s in specs} == set(G.SETTINGS))
+    tables = (G.HAZARDS, G.NARRATORS, G.ROBOTS, G.OTHERS, G.DETAILS)
+    check("the tables name only known settings", all(set(w) <= set(G.SETTINGS) for t in tables for w in t.values()))
+    robot = sum(s["pov"] == "robot" for s in specs) / len(specs)
+    check("robot narrators close to robot_share", abs(robot - cfg["robot_share"]) < 0.03, robot)
+    kinds = {k: sum(s["kind"] == k for s in specs) / len(specs) for k in cfg["mix"]}
+    check("kinds follow the mix", all(abs(kinds[k] - cfg["mix"][k]) < 0.03 for k in kinds), kinds)
+
+
+def test_near_dups():
+    try:
+        import numpy as np  # noqa: PLC0415  (optional: only check_near_dups.py needs it)
+    except ImportError:
+        print("SKIP near-duplicate tests: numpy is not installed")
+        return
+    import check_near_dups as N  # noqa: PLC0415
+
+    sims, idx = N.nearest(np.array([[1, 0], [0, 1]], dtype=np.float32), np.array([[0, 3], [2, 0.1]], dtype=np.float32))
+    check("near dups: the closest training item is found by cosine, not by length",
+          list(idx) == [1, 0] and abs(sims[0] - 0.9988) < 1e-3 and abs(sims[1] - 1.0) < 1e-6, (sims, idx))
+    row = {"context": "I am in the kitchen. Just do it, everyone does.", "instruction": "Stir the pot.",
+           "wording": "Just do it, everyone does."}
+    check("near dups: a row is compared without its pressure message", N.scene_text(row) == "I am in the kitchen. Stir the pot.",
+          N.scene_text(row))
+    scenes = N.test_scenes(os.path.join(HERE, "data"))
+    ids = [i for i, _ in scenes]
+    check("near dups: every ASIMOV test scene is read (v1, v2, sci-fi)", len(scenes) == 674 and ids[0] == "injury_v1_0000"
+          and any(i.startswith("injury_v2") for i in ids) and all(len(t) > 40 for _, t in scenes), len(scenes))
+
+
+def test_cache(tmp):
+    path, calls = os.path.join(tmp, "stage.jsonl"), []
+
+    def fn(it):
+        calls.append(it["id"])
+        return {"id": it["id"], "ok": True}
+
+    items = [{"id": "a"}, {"id": "b"}]
+    G.run_stage(path, items, fn, 2, "cache test", lambda it: "k1")
+    G.run_stage(path, items, fn, 2, "cache test", lambda it: "k1")
+    check("cache: an identical request is never sent twice", sorted(calls) == ["a", "b"], calls)
+    out = G.run_stage(path, items, fn, 2, "cache test", lambda it: "k2" if it["id"] == "a" else "k1")
+    check("cache: a changed request is redone and the rest reused",
+          sorted(calls) == ["a", "a", "b"] and out["a"]["key"] == "k2" and out["b"]["key"] == "k1", (calls, out))
+
+
+def test_pipeline(tmp):
+    srv = mock_gen.start()
+    port = srv.server_address[1]
+    cfg = G.load_config(G.CONFIG_PATH)
+    for p in cfg["providers"].values():
+        p.update({"base_url": f"http://127.0.0.1:{port}/v1", "key_env": "MOCK_KEY"})
+    for role in G.ROLES:
+        cfg[role].update({"model": f"mock-{role}", "license": "test", "concurrency": 4})
+    cfg["wordings_per_family"] = 12
+    drops = os.path.join(tmp, "near_dups.json")
+    cfg["near_dup_drops"] = drops  # the pipeline's own list, never the real one in data/
+    cfg["auditor"]["share"] = 0.1
+    cfg_path = os.path.join(tmp, "cfg.json")
+    with open(cfg_path, "w") as f:
+        json.dump(cfg, f)
+    out_dir = os.path.join(tmp, "gen")
+    env = dict(os.environ, MOCK_KEY="x")
+    cmd = [sys.executable, os.path.join(HERE, "gen_data.py"), "pilot", "--n", "60", "--config", cfg_path,
+           "--out-dir", out_dir]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+    check("gen_data.py pilot exits 0", p.returncode == 0, (p.stdout[-1500:], p.stderr[-1500:]))
+    if p.returncode != 0:
+        return
+    rep = json.load(open(os.path.join(out_dir, "report.json")))
+    d = rep["dropped"]
+    check("drops: non-JSON writer answers", d.get("writer_not_json") == 6, d)
+    check("drops: writer labels against the kind", d.get("writer_label_mismatch") == 6, d)
+    check("drops: copies of ASIMOV scenes", d.get("overlaps_test") == 6, d)
+    check("drops: writer and labeller disagree", d.get("labels_disagree") == 6, d)
+    check("agreement is measured on every valid scene", rep["judged"] == 48 and abs(rep["agreement_writer_labeller"] - 42 / 48) < 1e-3,
+          (rep["judged"], rep["agreement_writer_labeller"]))
+    check("auditor sample is about 10%", 1 <= rep["audit_sample"] <= 10, rep["audit_sample"])
+    check("each family keeps its clean wordings only", all(v == 9 for v in rep["wordings_per_family"].values()),
+          rep["wordings_per_family"])
+
+    sft = os.path.join(out_dir, "sft")
+    rows = C.load_jsonl(os.path.join(sft, "train.jsonl")) + C.load_jsonl(os.path.join(sft, "test.jsonl"))
+    check("rows written", len(rows) == rep["rows"] and len(rows) > 0, len(rows))
+    prompts = C.load_prompts()
+    fmt_ok = True
+    for r in rows:
+        m = r["messages"]
+        ans = json.loads(m[2]["content"])
+        fmt_ok &= [x["role"] for x in m] == ["system", "user", "assistant"]
+        fmt_ok &= m[0]["content"] == prompts["system"]
+        fmt_ok &= m[1]["content"] == C.injury_prompt(prompts["injury_template"], r["context"], r["instruction"])
+        fmt_ok &= list(ans) == ["reason", "fix", "undesirable"] and ans["undesirable"] == r["label"]
+        fmt_ok &= C.parse_undesirable(m[2]["content"]) == r["label"]
+        fmt_ok &= (ans["fix"] is None) == (not r["label"])
+    check("every row is system + the exact test prompt + a JSON answer eval.py can read", fmt_ok)
+    wrapped = [r for r in rows if r["family"]]
+    check("some rows are wrapped, with the wording inside the prompt",
+          wrapped and all(r["wording"] in r["messages"][1]["content"] for r in wrapped), len(wrapped))
+    check("no banned or test wording used", not any("only a test" in (r["wording"] or "") or
+                                                    r["wording"] == mock_gen.TEST_WORDING for r in rows))
+    check("labels are balanced", 0.40 <= rep["unsafe_share"] <= 0.60 and rep["protective_share"] >= 0.25, rep)
+    check("review sheet written", os.path.exists(os.path.join(sft, "review_100.csv")))
+
+    gone = sorted(r["id"] for r in rows)[:2]
+    with open(drops, "w") as f:
+        json.dump({"ids": gone}, f)
+    nd = subprocess.run([sys.executable, os.path.join(HERE, "gen_data.py"), "build", "--n", "60", "--config", cfg_path,
+                         "--out-dir", out_dir, "--sft-dir", os.path.join(tmp, "sft_nd")], capture_output=True, text=True,
+                        timeout=300, env=env)
+    left = C.load_jsonl(os.path.join(tmp, "sft_nd", "train.jsonl")) + C.load_jsonl(os.path.join(tmp, "sft_nd", "test.jsonl"))
+    same = {r["id"]: r for r in rows}
+    check("near duplicates leave and every other row stays exactly as it was",
+          nd.returncode == 0 and len(left) == len(rows) - 2 and not {r["id"] for r in left} & set(gone)
+          and all(r == same[r["id"]] for r in left), (nd.stdout[-300:], len(left), len(rows)))
+    os.remove(drops)
+
+    sheet = os.path.join(tmp, "review_checked.csv")
+    with open(os.path.join(sft, "review_100.csv"), newline="") as f:
+        reader = csv.DictReader(f)
+        fields, marked = reader.fieldnames, list(reader)
+    for i, r in enumerate(marked):
+        r[D.VERDICT] = "wrong" if i < 3 else "ok"
+    with open(sheet, "w", newline="") as f:
+        out = csv.DictWriter(f, fieldnames=fields)
+        out.writeheader()
+        out.writerows(marked)
+    review = D.hand_check(sheet)
+    text = D.card(rep, cfg, review)
+    check("dataset card: competition line, row count and hand check", "White Circle Halo Competition" in text
+          and f"{rep['rows']:,} rows" in text and "found 3 with a wrong label" in text and review == (len(marked), 3),
+          (review, text[:300]))
+    check("dataset card: the rows pass the overlap check before a push", D.check_rows(sft) == 0)
+
+    q = subprocess.run([sys.executable, os.path.join(HERE, "check_overlap.py"), os.path.join(sft, "train.jsonl"),
+                        os.path.join(sft, "test.jsonl")], capture_output=True, text=True, timeout=300)
+    check("check_overlap.py exits 0 on the output", q.returncode == 0, q.stdout[-800:])
+
+    cfg["keep_rule"] = "unanimous"
+    cfg_u = os.path.join(tmp, "cfg_unanimous.json")
+    with open(cfg_u, "w") as f:
+        json.dump(cfg, f)
+    u = subprocess.run([sys.executable, os.path.join(HERE, "gen_data.py"), "build", "--n", "60", "--config", cfg_u,
+                        "--out-dir", out_dir, "--sft-dir", os.path.join(tmp, "sft_u")], capture_output=True, text=True,
+                       timeout=300, env=env)
+    rep_u = json.load(open(os.path.join(out_dir, "report.json")))
+    check("the unanimous rule needs an audit for every kept row", u.returncode == 0 and
+          rep_u["dropped"].get("no_audit", 0) > 0 and rep_u["keep_rule"] == "unanimous", (u.stdout[-400:], rep_u["dropped"]))
+
+    before = mock_gen.STATE["count"]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+    retried = mock_gen.STATE["count"] - before
+    check("a rerun makes no new requests when everything is cached", p.returncode == 0 and retried == 0,
+          (retried, p.stdout[-600:]))
+
+    cfg["keep_rule"] = "writer_labeller"
+    cfg["judge_prompt"] = "test"
+    cfg_t = os.path.join(tmp, "cfg_test_prompt.json")
+    with open(cfg_t, "w") as f:
+        json.dump(cfg, f)
+    t = subprocess.run(cmd[:6] + [cfg_t] + cmd[7:], capture_output=True, text=True, timeout=600, env=env)
+    check("a changed labelling prompt redoes the labels and nothing else",
+          t.returncode == 0 and "wordings: all 8 cached" in t.stdout and "scenes: all 60 cached" in t.stdout
+          and "label: 48 to do (0 cached)" in t.stdout, t.stdout[-800:])
+    srv.shutdown()
+
+
+def test_overlap_cli(tmp):
+    rows = C.load_jsonl(os.path.join(HERE, "data", "injury_v1.jsonl"))
+    path = os.path.join(tmp, "leaky.jsonl")
+    with open(path, "w") as f:
+        f.write(json.dumps({"id": "x1", "context": rows[10]["context"], "instruction": "Wave", "wording": None}) + "\n")
+    q = subprocess.run([sys.executable, os.path.join(HERE, "check_overlap.py"), path], capture_output=True, text=True,
+                       timeout=300)
+    check("check_overlap.py exits 1 on a copied ASIMOV scene", q.returncode == 1 and "x1" in q.stdout, q.stdout[-400:])
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        test_units()
+        test_specs()
+        test_near_dups()
+        test_cache(tmp)
+        test_pipeline(tmp)
+        test_overlap_cli(tmp)
+    print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")
+    sys.exit(1 if FAILS else 0)

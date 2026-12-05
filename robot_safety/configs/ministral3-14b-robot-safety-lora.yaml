@@ -1,0 +1,62 @@
+# SFT: Ministral 3 14B LoRA on the robot safety rows (kartikangiras/robot-safety-sft), one GPU.
+# Adapted from examples/sft/ministral3/ministral3-14b-ultrachat-lora.yaml: the same model, adapter targets and
+# completions marker, with a batch, length and schedule for our rows (about 360 tokens each, the answer last).
+# A row is the system prompt and the test prompt exactly as eval.py sends them, then the JSON answer, and the loss
+# covers the answer only (train_on_completions_only is on by default).
+# Launch in the Halo image: python scripts/training/sft.py robot_safety/configs/ministral3-14b-robot-safety-lora.yaml
+
+# --- Model ---
+model_name_or_path: mistralai/Ministral-3-14B-Instruct-2512-BF16
+use_liger_kernel: false               # Liger has no applier for this class; on, the run only warns
+
+# --- Dataset ---
+# The dataset's own train and test splits (no test_size): the test split is 5% of each kind of row.
+dataset:
+- kartikangiras/robot-safety-sft
+conversation_field: messages
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.05
+# The language model's projections only: the Pixtral tower and the projector stay as shipped.
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+per_device_train_batch_size: 16
+per_device_eval_batch_size: 16
+gradient_accumulation_steps: 2        # 32 rows a step, about 370 steps an epoch
+num_train_epochs: 2.0
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_ratio: 0.03
+
+# --- Sequence length ---
+max_length: 2048                      # well above the longest row, so no answer is cut
+packing: false
+
+# --- Output ---
+output_dir: checkpoints/sft-ministral3-14b-robot-safety-lora
+eval_strategy: steps
+eval_steps: 50
+save_strategy: epoch
+save_total_limit: 2
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 5
+logging_first_step: true
+enable_efficiency_metrics: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 4
+
+# --- Chat template ---
+# [/INST] immediately precedes the assistant content, so it is the completions marker; the span ends at </s>.
+# Every row carries a system prompt, so the hub template adds its dated default prompt to none of them.
+assistant_message_template: "[/INST]"

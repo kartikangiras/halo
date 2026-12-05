@@ -204,11 +204,15 @@ RETRY_CODES = (408, 409, 425, 429, 500, 502, 503, 504, 529)
 
 
 def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
-         api_key=None, timeout=180.0, retries=6):
-    """One chat completion from an OpenAI-compatible server. Returns (text, usage)."""
+         api_key=None, timeout=180.0, retries=6, extra_body=None):
+    """One chat completion from an OpenAI-compatible server. Returns (text, usage).
+
+    extra_body adds provider-specific fields to the request (for example top_p, or a switch for thinking)."""
     body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
     if seed is not None:
         body["seed"] = seed
+    if extra_body:
+        body.update(extra_body)
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -231,8 +235,9 @@ def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
             if e.code not in RETRY_CODES:
                 raise RuntimeError(last_err)
             after = e.headers.get("Retry-After") if e.headers else None
-            delay = float(after) if after and after.replace(".", "", 1).isdigit() \
-                else min(60.0, 2.0 ** attempt + random.random())
+            delay = min(60.0, 2.0 ** attempt + random.random())  # never shorter than the backoff: a busy server
+            if after and after.replace(".", "", 1).isdigit():    # that keeps saying "1 second" would use up the
+                delay = max(delay, float(after))                 # retries before the load eases
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError,
                 json.JSONDecodeError, KeyError, IndexError) as e:
             last_err = f"{type(e).__name__}: {e}"
