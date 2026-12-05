@@ -1,4 +1,6 @@
-# SFT: Ministral 3 14B LoRA on the robot safety rows (kartikangiras/robot-safety-sft), one GPU.
+# SFT: Ministral 3 14B LoRA on the robot safety rows alone (kartikangiras/robot-safety-sft), one GPU.
+# The ablation without replay rows, and the recipe of the first adapter (Dec 5). The main recipe is
+# ministral3-14b-robot-safety-replay-lora.yaml.
 # Adapted from examples/sft/ministral3/ministral3-14b-ultrachat-lora.yaml: the same model, adapter targets and
 # completions marker, with a batch, length and schedule for our rows (about 360 tokens each, the answer last).
 # A row is the system prompt and the test prompt exactly as eval.py sends them, then the JSON answer, and the loss

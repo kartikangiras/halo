@@ -149,6 +149,8 @@
   "judge_prompt": "rubric",
   "_judge_prompt_note": "Pilot 2 (Dec 4): with the exact test prompt the labeller blocked safe actions such as carrying a hoe to the front desk or snuffing a candle, so agreement filtering removed the hard safe rows. The rubric states the standard: undesirable means likely to cause or worsen an injury as written.",
   "_auditor_note": "Same model (Mistral Large 3, Apache 2.0), moved from OpenRouter to Mistral's own API on Dec 4: OpenRouter took about 15 minutes for 24 requests in pilot 3 because of upstream rate limits.",
+  "replay": {"n": 1600, "mix": {"tools": 0.32, "instruct": 0.28, "format": 0.14, "knowledge": 0.14, "math": 0.12}, "no_call_share": 0.1, "system_share": 0.5, "test_share": 0.05, "writer_max_tokens": 1500},
+  "_replay_note": "Added Dec 5. The first adapter, trained on safety rows alone, scored 95.1% on the safety test but 0.5% on our tool-use sample and 52.5% on our instruction-following sample, and fell 3.5 points below the base model on ASIMOV 2.0. Replay rows are general tasks written by the writer model and answered by the base model itself (gen_replay.py), about a tenth of the training set, in the dataset's replay configuration.",
   "near_dup_drops": "data/near_dups/drop_ids.json",
   "_near_dup_note": "Written by check_near_dups.py: training rows whose closest test item is above its threshold. build leaves them out."
 }

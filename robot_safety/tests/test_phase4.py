@@ -358,25 +358,32 @@ def test_general_extensions(tmp):
 
 
 def test_modal_files():
-    """Every local module the test scripts import is shipped to the Modal container (modal_eval.FILES)."""
+    """Every local module a Modal job can import is shipped to its container (the FILES list of each script)."""
     import ast
 
-    tree = ast.parse(open(os.path.join(HERE, "modal_eval.py")).read())
-    files = next(ast.literal_eval(n.value) for n in ast.walk(tree)
-                 if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "FILES" for t in n.targets))
-    check("modal_eval.FILES lists only files that exist", all(os.path.exists(os.path.join(HERE, f)) for f in files),
-          [f for f in files if not os.path.exists(os.path.join(HERE, f))])
-    seen, todo = set(), ["eval.py", "general_check.py", "orchestrate.py"]
-    while todo:
-        f = todo.pop()
-        if f in seen:
-            continue
-        seen.add(f)
-        for node in ast.walk(ast.parse(open(os.path.join(HERE, f)).read())):
-            names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
-                [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
-            todo += [n + ".py" for n in names if os.path.exists(os.path.join(HERE, n + ".py"))]
-    check("modal_eval.FILES ships every module the test scripts import", seen <= set(files), sorted(seen - set(files)))
+    def local_imports(roots):
+        seen, todo = set(), list(roots)
+        while todo:
+            f = todo.pop()
+            if f in seen:
+                continue
+            seen.add(f)
+            for node in ast.walk(ast.parse(open(os.path.join(HERE, f)).read())):
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
+                    [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+                todo += [n + ".py" for n in names if os.path.exists(os.path.join(HERE, n + ".py"))]
+        return seen
+
+    for script, roots in (("modal_eval.py", ["eval.py", "general_check.py", "orchestrate.py"]),
+                          ("modal_replay.py", ["replay_answers.py", "orchestrate.py"])):
+        tree = ast.parse(open(os.path.join(HERE, script)).read())
+        files = next(ast.literal_eval(n.value) for n in ast.walk(tree)
+                     if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "FILES" for t in n.targets))
+        missing = [f for f in files if not os.path.exists(os.path.join(HERE, f))]
+        check(f"{script}: FILES lists only files that exist", not missing, missing)
+        needed = local_imports(roots)
+        check(f"{script}: FILES ships every module its scripts import", needed <= set(files),
+              sorted(needed - set(files)))
 
 
 def test_download_retry():

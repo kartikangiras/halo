@@ -262,18 +262,25 @@ def config_keys(path):
 
 def test_training_config():
     """Halo refuses a config key it does not know (it refused warmup_ratio on the first Modal run). Offline we
-    can't load Halo's parser, so every key must be one that a Halo example config uses, or one of the two
-    others that the parser accepted on that run."""
+    can't load Halo's parser, so every key must be one that a Halo example config uses, a field of Halo's own
+    config classes, or `seed`, which the parser accepted on that run."""
     import glob  # noqa: PLC0415
+    import re  # noqa: PLC0415
 
     examples = glob.glob(os.path.join(os.path.dirname(HERE), "examples", "**", "*.yaml"), recursive=True)
     if not examples:
         print("SKIP training config test: Halo's examples/ folder is not next to robot_safety/")
         return
-    known = set().union(*(config_keys(p) for p in examples)) | {"seed", "enable_efficiency_metrics"}
+    known = set().union(*(config_keys(p) for p in examples)) | {"seed"}
+    for path in glob.glob(os.path.join(os.path.dirname(HERE), "halo", "configs", "**", "*.py"), recursive=True):
+        with open(path) as f:
+            known |= {m.group(1) for m in (re.match(r"^    ([a-z_][a-z0-9_]*):\s", line) for line in f) if m}
     for path in glob.glob(os.path.join(HERE, "configs", "*.yaml")):
         unknown = sorted(config_keys(path) - known)
         check(f"{os.path.basename(path)}: every key is one Halo knows", not unknown, unknown)
+    check("the main recipe trains on the safety rows and the replay rows",
+          "kartikangiras/robot-safety-sft:replay" in open(os.path.join(HERE, "configs",
+                                                                    "ministral3-14b-robot-safety-replay-lora.yaml")).read())
 
 
 if __name__ == "__main__":

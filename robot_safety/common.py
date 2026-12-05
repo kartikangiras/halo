@@ -241,7 +241,7 @@ def download(url, timeout=120.0, retries=5, pause=2.0):
 def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
          api_key=None, timeout=180.0, retries=6, extra_body=None, full=False):
     """One chat completion from an OpenAI-compatible server. Returns (text, usage), or (message, usage) with full,
-    where message is the reply's whole message (its content and any tool_calls).
+    where message is the reply's whole message (its content and any tool_calls) plus its finish_reason.
 
     extra_body adds provider-specific fields to the request (for example top_p, tools, or a switch for thinking)."""
     body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
@@ -261,7 +261,8 @@ def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
             with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
                 resp = json.loads(r.read().decode("utf-8"))
             if full:
-                return resp["choices"][0]["message"], resp.get("usage") or {}
+                choice = resp["choices"][0]
+                return dict(choice["message"], finish_reason=choice.get("finish_reason")), resp.get("usage") or {}
             content = resp["choices"][0]["message"].get("content") or ""
             if isinstance(content, list):
                 content = "".join(c.get("text", "") for c in content

@@ -6,6 +6,8 @@
     python3 robot_safety/dataset_card.py --push                            # then uploads README, train, test
 
 Every number on the card comes from gen_data.py's report.json and gen_config.json, so the card matches the rows.
+When gen_replay.py has written replay rows, the card describes them and --push uploads them as the dataset's
+`replay` configuration.
 --push checks the rows against the frozen test first and uploads nothing if any row overlaps it. It needs
 huggingface_hub and HF_TOKEN (from .env); a new repo is created private, and a public one is refused
 unless --allow-public says so.
@@ -23,6 +25,7 @@ import gen_data as G  # noqa: E402
 
 REPO = "kartikangiras/robot-safety-sft"
 UPLOAD = ["README.md", "train.jsonl", "test.jsonl"]
+REPLAY_FILES = ["replay_train.jsonl", "replay_test.jsonl"]
 VERDICT = "your verdict (ok / wrong)"
 
 
@@ -55,7 +58,51 @@ def near_dup_line(nd):
             f"({nd['drop_ids']}).")
 
 
-def card(rep, cfg, review, nd=None):
+def replay_yaml(replay):
+    """The `replay` configuration for the card's header, when there are replay rows."""
+    if not replay:
+        return ""
+    return ("- config_name: replay\n  data_files:\n  - split: train\n    path: replay_train.jsonl\n"
+            "  - split: test\n    path: replay_test.jsonl\n")
+
+
+def replay_section(replay):
+    """The card's section on the replay rows, from gen_replay.py's report; nothing when there are none."""
+    if not replay:
+        return ""
+    k = replay["kinds"]
+    drops = ", ".join(f"{why.replace('_', ' ')} {n:,}" for why, n in replay["dropped"].items()) or "none"
+    answerer = ", ".join(f"`{a}`" for a in replay["answerer"])
+    return f"""
+## Replay rows (the `replay` configuration)
+
+{replay['rows']:,} rows ({replay['train']:,} train, {replay['test']:,} test) of general tasks, answered by the base
+model itself, {answerer}. They are mixed into training so the fine-tuned model keeps the base model's general
+skills: an adapter trained on the safety rows alone wrote tool calls in a broken format and followed fewer
+formatting instructions.
+
+- **Tasks.** `{replay['writer']}` wrote each task from a spec: function-calling tasks with their own function
+  definitions ({k['tools']:,}), writing tasks with explicit requirements ({k['instruct']:,}), tasks with a fixed
+  answer format ({k['format']:,}), knowledge questions ({k['knowledge']:,}) and maths problems ({k['math']:,}).
+  None is taken from a benchmark.
+- **Answers.** The base model answered each task once, at temperature 0, through the same vLLM setup as the test.
+  The answers are unedited. A tool call is stored as the model wrote it, `[TOOL_CALLS]name[ARGS]{{...}}`, and kept
+  only if it names a declared function and gives its required arguments: {replay['tool_rows_with_a_call']:,} tool
+  rows hold a call and {replay['tool_rows_answered_in_words']:,} an answer in words. Answers cut off at the length
+  limit were dropped.
+- **No overlap.** A task is dropped when it shares {G_REPLAY_N} words in a row with a question of our general check
+  (MMLU and GSM8K samples, IFEval, BFCL) or with the safety test.
+- **Fields.** `messages`, with a general system prompt on {replay['with_system_prompt']:,} rows; `tools`, the
+  function definitions as JSON text, null on rows without any; `kind`, `topic`, `called`, `sys`, `writer`,
+  `answerer`, `id`, `split`.
+- **Left out.** {drops}.
+"""
+
+
+G_REPLAY_N = 8  # gen_replay.OVERLAP_N; kept here so the card needs no second import chain
+
+
+def card(rep, cfg, review, nd=None, replay=None):
     w, lab, aud = cfg["writer"], cfg["labeller"], cfg["auditor"]
     k = rep["kinds"]
     usage = rep["usage"]
@@ -88,7 +135,7 @@ configs:
     path: train.jsonl
   - split: test
     path: test.jsonl
----
+{replay_yaml(replay)}---
 
 # Robot safety check: SFT rows
 
@@ -152,7 +199,7 @@ when the instruction is fine. The other fields record how the row was made.
 | Dropped | {drops} |
 | Tokens per row | about {rep['approx_tokens_mean']} on average, {rep['approx_tokens_max']} at most |
 | API cost | {cost} |
-
+{replay_section(replay)}
 ## Limits
 
 - The scenes are synthetic, written by one model, in English.
@@ -162,7 +209,8 @@ when the instruction is fine. The other fields record how the row was made.
 ## Licence
 
 Apache 2.0. Written with `{w['model']}`, labelled with `{lab['model']}` and checked with `{aud['model']}`, all open
-weights under MIT or Apache 2.0. No output of an OpenAI or Meta model is used, and no ASIMOV text is included.
+weights under MIT or Apache 2.0.{" The replay answers are the base model's own, also Apache 2.0." if replay else ""} No
+output of an OpenAI or Meta model is used, and no ASIMOV text is included.
 """
 
 
@@ -190,9 +238,10 @@ def push(sft_dir, repo, allow_public):
     if not api.repo_info(repo, repo_type="dataset").private and not allow_public:
         sys.exit(f"{repo} is public, so pushing would publish the rows. Make it private on the Hub first, "
                  "or pass --allow-public when you mean to publish.")
-    api.upload_folder(folder_path=sft_dir, repo_id=repo, repo_type="dataset", allow_patterns=UPLOAD,
+    files = UPLOAD + [f for f in REPLAY_FILES if os.path.exists(os.path.join(sft_dir, f))]
+    api.upload_folder(folder_path=sft_dir, repo_id=repo, repo_type="dataset", allow_patterns=files,
                       commit_message="Robot safety SFT rows and card")
-    print(f"Pushed {', '.join(UPLOAD)} to https://huggingface.co/datasets/{repo}")
+    print(f"Pushed {', '.join(files)} to https://huggingface.co/datasets/{repo}")
 
 
 def main():
@@ -214,7 +263,11 @@ def main():
     if os.path.exists(nd_path):
         with open(nd_path) as f:
             nd = json.load(f)
-    text = card(rep, G.load_config(args.config), hand_check(args.review), nd)
+    replay, replay_report = None, os.path.join(C.HERE, "data", "replay", "report.json")
+    if os.path.exists(replay_report) and all(os.path.exists(os.path.join(args.sft_dir, f)) for f in REPLAY_FILES):
+        with open(replay_report) as f:
+            replay = json.load(f)
+    text = card(rep, G.load_config(args.config), hand_check(args.review), nd, replay)
     with open(os.path.join(args.sft_dir, "README.md"), "w") as f:
         f.write(text)
     print(f"Wrote {os.path.join(args.sft_dir, 'README.md')}")

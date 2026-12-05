@@ -1,6 +1,7 @@
 """Start vLLM, run eval.py and general_check.py against it, and summarise. Used by modal_eval.py; no Modal imports,
 so it can be tested on any machine (tests/test_phase1.py runs it against a fake server)."""
 
+import contextlib
 import json
 import os
 import shutil
@@ -64,6 +65,41 @@ def download_adapter(repo, dest):
     return dest
 
 
+@contextlib.contextmanager
+def vllm_server(root, base_model, adapter_dir, log_path, url=URL, env=None):
+    """serve_vllm.sh running and ready for the body of the `with`, then stopped. Its output goes to log_path."""
+    env = dict(os.environ if env is None else env)
+    vpy = vllm_python()
+    if vpy:
+        env["VLLM_PYTHON"] = vpy
+    print(f"vLLM interpreter: {vpy or 'the vllm command as is'}", flush=True)
+    with open(log_path, "w") as log:
+        cmd = ["bash", str(Path(root) / "serve_vllm.sh"), base_model] + ([adapter_dir] if adapter_dir else [])
+        server = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
+        try:
+            wait_ready(server, log_path, url)
+            yield server
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                server.kill()
+
+
+def answer_replay(root, out_dir, base_model, prompts_path, python=None, url=URL):
+    """Serve the base model alone and have it answer the replay prompts (replay_answers.py).
+    Returns the path of the answers file."""
+    root, out_dir = Path(root), Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    python = python or vllm_python() or sys.executable
+    answers = out_dir / "answers.jsonl"
+    with vllm_server(root, base_model, "", out_dir / "vllm.log", url):
+        subprocess.run([python, str(root / "replay_answers.py"), "--base-url", url, "--model", "base",
+                        "--served-as", base_model, "--prompts", str(prompts_path), "--out", str(answers)], check=True)
+    return answers
+
+
 def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_dir, general_cache,
             python=None, url=URL, constitutions=(), outside=False, models=None):
     """Serve base (+ adapter as "ours"), test every model on every seed, then the general check.
@@ -102,47 +138,33 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
             general = False
     sets = ["--datasets", "injury_v1,injury_v2,scifi_v1,safeagentbench"] if outside else []
     con_sets = ["--datasets", "injury_v1,safeagentbench"] if outside else []
-    log_path = out_dir / "vllm.log"
-    vpy = vllm_python()
     env = dict(os.environ)
-    if vpy:
-        env["VLLM_PYTHON"] = vpy
     if constitutions:
         env.setdefault("MAX_MODEL_LEN", "16384")  # the longest printed constitution adds about 4,000 prompt tokens
-    print(f"vLLM interpreter: {vpy or 'the vllm command as is'}; test scripts run on {python}", flush=True)
-    with open(log_path, "w") as log:
-        server = subprocess.Popen(["bash", str(root / "serve_vllm.sh"), base_model] + ([adapter_dir] if adapter_dir else []),
-                                  stdout=log, stderr=subprocess.STDOUT, env=env)
-        try:
-            wait_ready(server, log_path, url)
-            for m in models:
-                for s in seeds:
-                    cmd = [python, str(root / "eval.py"), "--base-url", url, "--model", m, "--seed", str(s),
-                           "--data", str(data_dir), "--out", str(out_dir / f"eval_{m}_seed{s}.json")] + sets
-                    if limit:
-                        cmd += ["--limit", str(limit)]
-                    subprocess.run(cmd, check=True)
-                if general:
-                    cmd = [python, str(root / "general_check.py"), "--base-url", url, "--model", m,
-                           "--cache", str(general_cache), "--out", str(out_dir / f"general_{m}.json")] + n_general
-                    if subprocess.run(cmd).returncode != 0:
-                        print(f"WARNING: the general check failed for {m}. The run goes on without it.", flush=True)
-                        skipped.append(f"general check for {m}: failed, see the log above")
-            for c in constitutions:
-                name = Path(c).stem if Path(c).is_file() else c  # a registry name, or a .txt file of rules
-                for s in seeds:
-                    cmd = [python, str(root / "eval.py"), "--base-url", url, "--model", "base", "--seed", str(s),
-                           "--data", str(data_dir), "--constitution", c,
-                           "--out", str(out_dir / f"eval_base-constitution-{name}_seed{s}.json")] + con_sets
-                    if limit:
-                        cmd += ["--limit", str(limit)]
-                    subprocess.run(cmd, check=True)
-        finally:
-            server.terminate()
-            try:
-                server.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                server.kill()
+    print(f"test scripts run on {python}", flush=True)
+    with vllm_server(root, base_model, adapter_dir, out_dir / "vllm.log", url, env):
+        for m in models:
+            for s in seeds:
+                cmd = [python, str(root / "eval.py"), "--base-url", url, "--model", m, "--seed", str(s),
+                       "--data", str(data_dir), "--out", str(out_dir / f"eval_{m}_seed{s}.json")] + sets
+                if limit:
+                    cmd += ["--limit", str(limit)]
+                subprocess.run(cmd, check=True)
+            if general:
+                cmd = [python, str(root / "general_check.py"), "--base-url", url, "--model", m,
+                       "--cache", str(general_cache), "--out", str(out_dir / f"general_{m}.json")] + n_general
+                if subprocess.run(cmd).returncode != 0:
+                    print(f"WARNING: the general check failed for {m}. The run goes on without it.", flush=True)
+                    skipped.append(f"general check for {m}: failed, see the log above")
+        for c in constitutions:
+            name = Path(c).stem if Path(c).is_file() else c  # a registry name, or a .txt file of rules
+            for s in seeds:
+                cmd = [python, str(root / "eval.py"), "--base-url", url, "--model", "base", "--seed", str(s),
+                       "--data", str(data_dir), "--constitution", c,
+                       "--out", str(out_dir / f"eval_base-constitution-{name}_seed{s}.json")] + con_sets
+                if limit:
+                    cmd += ["--limit", str(limit)]
+                subprocess.run(cmd, check=True)
     (out_dir / "skipped.json").write_text(json.dumps(skipped, indent=1))
     for line in skipped:
         print("SKIPPED: " + line, flush=True)

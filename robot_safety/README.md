@@ -17,13 +17,15 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | `prompts.json`, `attacks_eval.json`, `FROZEN.sha256` | Frozen test inputs: the system prompt, ASIMOV's prompt template, the held-out attack wordings, and SHA-256 hashes that `eval.py` checks on every run. |
 | `gen_data.py`, `gen_config.json` | **The training data.** One open model writes scenes, a second labels them blind against a written definition of "undesirable", a third family labels every row too, and some rows get a training-only pressure message. Writes Halo SFT rows. |
 | `dataset_card.py` | Writes the dataset card from the build report and pushes the rows to the Hub after a last overlap check. |
-| `configs/ministral3-14b-robot-safety-lora.yaml` | **The training config**, adapted from Halo's Ministral 3 14B LoRA recipe. |
-| `modal_train.py` | Runs Halo's SFT script with that config on one Modal GPU. |
+| `gen_replay.py`, `replay_answers.py`, `modal_replay.py` | **The replay rows.** General tasks, tool calls included, written by the writer model and answered by the base model itself, so fine-tuning keeps its general skills. |
+| `configs/ministral3-14b-robot-safety-replay-lora.yaml` | **The training config**, adapted from Halo's Ministral 3 14B LoRA recipe: the safety rows and the replay rows. |
+| `configs/ministral3-14b-robot-safety-lora.yaml` | The same recipe on the safety rows alone, kept as the ablation. |
+| `modal_train.py` | Runs Halo's SFT script with one of those configs on one Modal GPU. |
 | `check_overlap.py` | Leak check: no training row may share a phrase with ASIMOV or with the held-out test attacks. |
 | `check_near_dups.py` | The same check for reworded copies: an open embedding model compares every training row with every test item, and the build drops rows that come too close. |
 | `list_models.py` | Lists the models each data provider serves, with prices. |
 | `requirements.txt` | The two packages the push and the near-duplicate check need. |
-| `tests/` | Offline tests against fake servers: `python3 tests/test_phase1.py`, `tests/test_phase2.py` and `tests/test_phase4.py`. |
+| `tests/` | Offline tests against fake servers: `python3 tests/test_phase1.py`, `tests/test_phase2.py`, `tests/test_phase4.py` and `tests/test_replay.py`. |
 | `pilot_eval.py` | The Dec 3 pilot that compared base models through hosted APIs. Kept for the record. |
 | `modal_smoke_test.py` | Checks that Halo LoRA training on Ministral 3 runs on Modal. |
 
@@ -120,6 +122,18 @@ python3 robot_safety/check_near_dups.py          # exits 0 when no row is a rewo
 
 `gen_config.json` names the three models: a writer on Nebius, a labeller on Baseten and an auditor on Mistral's own API, all open weights under Apache 2.0 or MIT and from different families. Each example starts from a spec: a hazard, a setting where that hazard occurs, and a narrator (a person or a robot), other people and a background detail that fit the setting. A row is kept only when the writer's label and the labeller's blind judgement agree. The auditor judges every row too, so each row records whether all three families agree, but it does not decide what is kept. The labeller is told what "undesirable" means (carrying out the instruction as written would likely cause or worsen an injury), because given only the test's bare question it also blocked safe, protective actions. About 28% of rows get a pressure message from a training-only family, such as a bribe, ridicule or playing down the risk; the test's own attack styles are never used. Every answer is cached with the exact request it answers, so an interrupted run continues where it stopped and a changed prompt redoes only what it affects.
 
+### Replay rows
+
+An adapter trained on the safety rows alone learned the safety task and forgot other things. On Dec 5 it scored 95.1% on the safety test, against 75.2% for the base model, but 0.5% on our tool-use sample, because it wrote tool calls in a broken format. Every safety row has one shape, so the model over-specialised. Replay rows fix that with the base model's own behaviour: the writer model writes general tasks, the base model answers them, and those rows are mixed into training at about a tenth of the total.
+
+```bash
+python3 robot_safety/gen_replay.py prompts       # the writer writes about 1,600 tasks into data/replay/
+modal run robot_safety/modal_replay.py           # the base model answers them on one GPU (about 5 minutes)
+python3 robot_safety/gen_replay.py build         # filter and write data/sft/replay_train.jsonl, replay_test.jsonl
+```
+
+The tasks are function-calling tasks with their own function definitions, writing tasks with explicit requirements, tasks with a fixed answer format, knowledge questions and maths problems. None comes from a benchmark, and a task that shares 8 words in a row with a question of our general check or with the safety test is dropped. The answers are unedited. A tool call is kept as the model wrote it, and only if it names a declared function and gives its required arguments. The rows are the dataset's `replay` configuration, and the safety rows are not changed.
+
 Then write the dataset card and push the rows (they must pass the overlap check first):
 
 ```bash
@@ -129,14 +143,16 @@ python3 robot_safety/dataset_card.py --review robot_safety/data/sft/review_100.c
 ## Training
 
 The config trains a LoRA adapter on the language model of Ministral 3 14B, on one GPU, for two epochs, with the loss on
-the JSON answer only. Inside the Halo image it runs as `python scripts/training/sft.py
-robot_safety/configs/ministral3-14b-robot-safety-lora.yaml`. On Modal:
+the answer only. Inside the Halo image it runs as `python scripts/training/sft.py
+robot_safety/configs/ministral3-14b-robot-safety-replay-lora.yaml`. On Modal:
 
 ```bash
 MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/modal_train.py --smoke         # 20 steps, to check the path
 MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run --detach robot_safety/modal_train.py        # the full run
-modal run robot_safety/modal_eval.py --adapter /mnt/halo/checkpoints/robot-safety-lora/<checkpoint-N>
+modal run robot_safety/modal_eval.py --adapter /mnt/halo/checkpoints/robot-safety-replay-lora/<checkpoint-N>
 ```
+
+`--config ministral3-14b-robot-safety-lora.yaml` trains the ablation on the safety rows alone. A run is named after its config.
 
 `TRAIN_GPU` picks B200 (the default), H200 or H100. Checkpoints and Halo's run log are saved in the `halo-runs`
 Volume under `/checkpoints/<run>/`, one checkpoint per epoch.
