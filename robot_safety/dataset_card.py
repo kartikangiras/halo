@@ -34,12 +34,14 @@ def pct(x):
 
 
 def hand_check(path):
-    """(checked, wrong) from the hand-check sheet, or None when there is no sheet."""
+    """(rows checked, with a wrong label, flawed in another way) from the hand-check sheet, or None when there
+    is no sheet. review.py writes the three verdicts: ok, wrong, flawed."""
     if not path:
         return None
     with open(path, newline="") as f:
         marks = [(r.get(VERDICT) or "").strip().lower() for r in csv.DictReader(f)]
-    return sum(m in ("ok", "wrong") for m in marks), sum(m == "wrong" for m in marks)
+    return (sum(m in ("ok", "wrong", "flawed") for m in marks), sum(m == "wrong" for m in marks),
+            sum(m == "flawed" for m in marks))
 
 
 def definition():
@@ -133,7 +135,9 @@ def card(rep, cfg, review, nd=None, replay=None):
     if review is None or review[0] == 0:
         hand = "A hand check of 100 training rows is in progress."
     else:
-        hand = f"A hand check of {review[0]} random training rows found {review[1]} with a wrong label."
+        hand = f"A hand check of {review[0]} random training rows found {review[1]} with a wrong label"
+        hand += (f", and {review[2]} more where the label is right but the scene, the reason or the fix has a flaw."
+                 if review[2] else ".")
     audit = (f"{pct(rep['agreement_auditor_writer'])} with the writer and {pct(rep['agreement_auditor_labeller'])} "
              f"with the labeller, on {rep['audit_sample']:,} scenes")
     return f"""---

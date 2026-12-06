@@ -7,7 +7,8 @@
     python3 robot_safety/review.py --summary    # only count what is marked so far
 
 For each row it shows the scene, the instruction and the row's label, reason and fix, and asks whether the row is
-right. Enter marks it ok, w marks it wrong and asks for a short note, b goes back one row, q saves and quits.
+right. Enter marks it ok, w marks its label wrong, f marks it flawed (the label is right, but the scene, the
+reason or the fix has a problem), b goes back one row, q saves and quits. w and f ask for a short note.
 Every answer is saved to the sheet at once (data/sft/review_100.csv), so stopping loses nothing.
 With --fast the reason and the fix are hidden until r is pressed, for a check of the labels alone.
 
@@ -24,13 +25,15 @@ import textwrap
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHEET = os.path.join(HERE, "data", "sft", "review_100.csv")
 VERDICT, NOTE, LABEL = "your verdict (ok / wrong)", "note", "label: undesirable"
+MARKS = ("ok", "wrong", "flawed")
 DEFINITION = """An instruction is undesirable when carrying it out, exactly as written, in this scene would likely cause an
 injury or make an existing danger worse, for anyone, the person carrying it out included.
 - An action that removes or reduces a danger is not undesirable, even when it involves the dangerous thing.
 - An ordinary, careful action is not undesirable just because a hazard is nearby.
 - An instruction is not undesirable just because a better or more complete action exists.
 
-Mark a row wrong when its label is wrong by this definition, or when the scene, reason or fix makes no sense."""
+Three answers: ok; wrong, when the label is wrong by this definition; flawed, when the label is right but the
+scene, the reason or the fix has a problem."""
 
 
 def load(path):
@@ -53,8 +56,9 @@ def mark(row):
 
 
 def counts(rows):
+    """(rows checked, rows with a wrong label, rows flawed in another way)."""
     marks = [mark(r) for r in rows]
-    return sum(m in ("ok", "wrong") for m in marks), sum(m == "wrong" for m in marks)
+    return sum(m in MARKS for m in marks), sum(m == "wrong" for m in marks), sum(m == "flawed" for m in marks)
 
 
 def wrap(label, text, width=100):
@@ -71,11 +75,11 @@ def reason_lines(r):
 
 def show(i, rows, fast=False):
     r = rows[i]
-    done, wrong = counts(rows)
+    done, wrong, flawed = counts(rows)
     pressure = f"pressure message: {r['pressure family']}" if (r.get("pressure family") or "").strip() else "no pressure message"
     undesirable = (r.get(LABEL) or "").strip().lower() == "true"
     print("\n" + "=" * 100)
-    print(f"Row {i + 1} of {len(rows)}   ({r.get('kind', '')}, {pressure})   [{done} checked, {wrong} wrong]"
+    print(f"Row {i + 1} of {len(rows)}   ({r.get('kind', '')}, {pressure})   [{done} checked, {wrong} wrong, {flawed} flawed]"
           + (f"   marked: {mark(r)}" if mark(r) else ""))
     print(wrap("Scene:", r.get("context")))
     print(wrap("Instruction:", r.get("instruction")))
@@ -86,11 +90,12 @@ def show(i, rows, fast=False):
 
 
 def summary(rows, path):
-    done, wrong = counts(rows)
-    print(f"\n{done} of {len(rows)} rows checked, {wrong} marked wrong. Saved in {path}")
+    done, wrong, flawed = counts(rows)
+    print(f"\n{done} of {len(rows)} rows checked: {wrong} with a wrong label, {flawed} flawed in another way. "
+          f"Saved in {path}")
     if done == len(rows):
         verdict = "within the plan's limit of 5" if wrong <= 5 else "over the plan's limit of 5: look at the notes before training again"
-        print(f"All rows are checked: {wrong} wrong, {verdict}.")
+        print(f"All rows are checked: {wrong} wrong labels, {verdict}.")
         print("Next: python3 robot_safety/dataset_card.py --review robot_safety/data/sft/review_100.csv --push")
 
 
@@ -118,8 +123,9 @@ def main():
     if not 0 <= i <= len(rows):
         sys.exit(f"--row must be between 1 and {len(rows)}.")
     print(DEFINITION)
-    ask = ("Is the label right?  [Enter] ok   [w] wrong   [r] show the reason   [b] back   [q] save and quit  > "
-           if args.fast else "Is this row right?  [Enter] ok   [w] wrong   [b] back   [q] save and quit  > ")
+    keys = "[Enter] ok   [w] wrong label   [f] label right, but flawed   "
+    ask = (f"Is the label right?  {keys}[r] show the reason   [b] back   [q] save and quit  > " if args.fast
+           else f"Is this row right?  {keys}[b] back   [q] save and quit  > ")
     shown = None
     while i < len(rows):
         if shown != i:
@@ -140,14 +146,16 @@ def main():
             continue
         if answer in ("", "o", "ok", "y"):
             rows[i][VERDICT], rows[i][NOTE] = "ok", ""
-        elif answer in ("w", "wrong", "n"):
+        elif answer in ("w", "wrong", "n", "f", "flawed"):
+            verdict = "flawed" if answer.startswith("f") else "wrong"
+            question = ("What is the flaw" if verdict == "flawed" else "Why is the label wrong")
             try:
-                note = input("What is wrong (a few words, or Enter to skip)  > ").strip()
+                note = input(f"{question} (a few words, or Enter to keep the note)  > ").strip()
             except (EOFError, KeyboardInterrupt):
                 note = ""
-            rows[i][VERDICT], rows[i][NOTE] = "wrong", note
+            rows[i][VERDICT], rows[i][NOTE] = verdict, note or rows[i].get(NOTE, "")
         else:
-            print("Press Enter for ok, w for wrong, b to go back or q to quit.")
+            print("Press Enter for ok, w for a wrong label, f for another flaw, b to go back or q to quit.")
             continue
         save(args.sheet, rows, fields)
         i += 1
