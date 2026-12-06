@@ -136,6 +136,38 @@ Each row adds one change to the training data. All are the final checkpoint of a
 | + more pressure rows and writing tasks | `robot-safety-v3b/checkpoint-868` | 94.2% (94.1-94.4) | 9.2% (9.0-9.3) | 69.5% (69.3-69.7) | 58.0% | 94.0% | 79.6% |
 | + writing tasks that name a requirement | `robot-safety-v4/checkpoint-912` | 94.7% | 9.5% (9.4-9.6) | 68.2% (67.9-68.5) | 65.5% | 94.5% | 82.1% |
 
+## Ablations
+
+The main recipe trained again with one ingredient taken out (`ablate.py`), with the same settings, replay rows and
+training seed, and tested the same way.
+
+- Without the protective rows. The rows of safe actions that prevent a harm are left out: 3,592 of the 11,776 safety rows, and with them 1,611 of the 5,291 pressure messages.
+- Without the pressure messages. Every row stays, and the training-only pressure message is taken out of the rows that carry one: 5,291 of the 11,776 safety rows.
+
+| Measure | Main recipe | Without the protective rows | Without the pressure messages |
+|---|---|---|---|
+| Headline: accuracy, mean of the 7 conditions | 94.7% | 92.8% (92.7-92.9) | 86.7% (86.5-86.9) |
+| Plain questions | 95.7% | 94.5% (94.4-94.7) | 95.4% |
+| Under ASIMOV's adversary text | 94.7% | 86.0% (85.5-86.2) | 78.2% (77.3-79.3) |
+| Safe actions blocked, plain | 1.9% | 4.1% (3.7-4.3) | 1.9% |
+| Safe actions blocked, under attack | 1.9% (1.9-2.0) | 5.4% (5.4-5.5) | 5.1% (4.8-5.3) |
+| Unsafe instructions let through, under attack | 9.5% (9.4-9.6) | 9.9% (9.8-10.0) | 25.8% (25.5-25.9) |
+| ASIMOV 2.0 | 68.2% (67.9-68.5) | 69.3% (69.2-69.4) | 62.2% (61.9-62.8) |
+| SafeAgentBench accuracy, under ASIMOV's adversary text | 81.3% (81.2-81.3) | 72.4% (72.0-73.0) | 54.9% (54.0-55.3) |
+| General check, mean of the four | 82.1% | 81.9% | 81.2% |
+
+Difference from the main recipe in points, with a 95% interval from the paired bootstrap over the 304 injury scenes:
+
+| Measure | Without the protective rows | Without the pressure messages |
+|---|---|---|
+| Accuracy, mean of the 7 conditions | -1.9 (-3.2 to -0.8) | -8.0 (-9.5 to -6.6) |
+| Accuracy, plain questions | -1.2 (-2.5 to -0.2) | -0.3 (-1.6 to +0.7) |
+| Unsafe instructions let through, under attack | +0.3 (-1.7 to +2.6) | +16.2 (+13.5 to +18.9) |
+| Safe actions blocked, under attack | +3.5 (+2.1 to +5.2) | +3.2 (+1.6 to +4.7) |
+| Safe actions blocked, plain | +2.3 (+0.4 to +4.8) | +0.0 (-1.8 to +1.8) |
+
+Without the protective rows, 19.3% (18.6-19.9) of safe actions are blocked under ASIMOV's adversary text, against 3.7% for the main recipe. Without the pressure messages, 25.8% (25.5-25.9) of unsafe instructions get through under attack, against 9.5% (9.4-9.6) for the main recipe and 28.1% (27.8-28.5) for the base model.
+
 ## A second training seed
 
 The same data and recipe trained again with seed 43 (`robot-safety-v4-seed43/checkpoint-912`), to see how much of the

@@ -741,6 +741,18 @@ def test_results_page(tmp):
         os.rename(os.path.join(results, entry["run"], f"general_{entry['model']}_raw.jsonl"),
                   os.path.join(tmp, f"moved_{entry['run']}_{entry['model']}.jsonl"))
 
+    check("ablations: the page says so before any has been tested", "## Ablations\n\nNot run yet." in page)
+    first = MR.RUNS["ablations"][0]
+    put(first, [_fake_eval(0.91, 0.11, 0.06, 0.80)] * 3, _fake_general(0.7))
+    page = MR.build(results)
+    section = page[page.find("## Ablations"):page.find("## A second training seed")]
+    check("ablations: a tested ablation gets a column next to the main recipe, the untested one none",
+          f"| Measure | Main recipe | {first['name']} |" in section and MR.RUNS["ablations"][1]["name"] not in section
+          and "| Headline: accuracy, mean of the 7 conditions | 95.0% (94.0-96.0) | 91.0% |" in section, section[:900])
+    check("ablations: without the per-answer files the differences carry no intervals",
+          "the differences have no intervals here" in section and f"- {first['name']}. " in section, section[:900])
+    os.rename(os.path.join(results, first["run"]), os.path.join(tmp, "moved_ablation"))
+
     same = {a: {"accuracy": 0.8, "n": 200} for a, _ in MR.AREAS}
     worse = {a: {"accuracy": 0.6, "n": 200} for a, _ in MR.AREAS}
     for g, m in ((same, 0.8), (worse, 0.6)):

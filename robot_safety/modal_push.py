@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 REPO = "kartikangiras/ministral3-14b-robot-safety-lora"
 ROOT = "/root/robot_safety"
 # adapter_card.py chooses the files and reads the log; it imports make_results.py.
-FILES = ["adapter_card.py", "make_results.py"]
+FILES = ["adapter_card.py", "make_results.py", "ablate.py"]  # make_results.py imports ablate.py
 
 app = modal.App("robot-safety-push")
 image = modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub>=1.0,<2")

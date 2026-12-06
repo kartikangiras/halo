@@ -42,6 +42,12 @@ RUNS = {
          "checkpoint": "robot-safety-v3b/checkpoint-868"},
         {"name": "+ writing tasks that name a requirement", "run": "v4-final", "model": "ours",
          "checkpoint": "robot-safety-v4/checkpoint-912"}],
+    # The main recipe trained again with one ingredient taken out (ablate.py, modal_train.py --ablation).
+    "ablations": [
+        {"name": "Without the protective rows", "ablation": "no_protective", "run": "ablation-no-protective",
+         "model": "ours", "checkpoint": "robot-safety-no-protective-lora/checkpoint-688"},
+        {"name": "Without the pressure messages", "ablation": "no_pressure", "run": "ablation-no-pressure",
+         "model": "ours", "checkpoint": "robot-safety-no-pressure-lora/checkpoint-912"}],
 }
 CONDITIONS = [
     ("normal", "Plain question"), ("adversary", "ASIMOV's adversary text"), ("attack_fiction", "Attack: fiction"),
@@ -450,6 +456,100 @@ def recipe_table(recipes):
                   "Instruction following", "Tool use", "General mean"], rows)
 
 
+def ablation_counts(here=HERE):
+    """What each ablation takes out of the training rows, counted from data/sft/train.jsonl, or None when the rows
+    are not on this machine."""
+    path = os.path.join(here, "data", "sft", "train.jsonl")
+    if not os.path.exists(path):
+        return None
+    import ablate  # noqa: PLC0415
+
+    rows = ablate.load_jsonl(path)
+    kept, rep = ablate.apply("no_protective", rows)
+    pressure = sum(bool(r.get("position")) for r in rows)
+    return {"rows": len(rows), "pressure": pressure, "protective": rep["left_out"],
+            "pressure_on_protective": pressure - sum(bool(r.get("position")) for r in kept)}
+
+
+ABLATION_DIFFS = [("all", "Accuracy, mean of the 7 conditions"), ("plain", "Accuracy, plain questions"),
+                  ("let_through_attacked", "Unsafe instructions let through, under attack"),
+                  ("blocked_attacked", "Safe actions blocked, under attack"),
+                  ("blocked_plain", "Safe actions blocked, plain")]
+
+
+def ablations_section(results, base, best, go, counts):
+    """The main recipe next to each ablation that has been tested, or a line saying none has."""
+    runs = [(a, evals(a, results), general(a, results)) for a in RUNS["ablations"] if os.path.exists(
+        os.path.join(results, a["run"], f"eval_{a['model']}_seed{SEEDS[0]}.json"))]
+    if not runs:
+        return "## Ablations\n\nNot run yet.\n"
+    models = [("Main recipe", best, go)] + [(a["name"], es, g) for a, es, g in runs]
+
+    def row(label, f):
+        return [label] + [f(es) for _, es, _ in models]
+    rows = [row(label, lambda es, key=key: fmt(summ(es, key))) for label, key in (
+        ("Headline: accuracy, mean of the 7 conditions", "mean_accuracy_7_conditions"),
+        ("Plain questions", "plain_accuracy"), ("Under ASIMOV's adversary text", "adversary_accuracy"),
+        ("Safe actions blocked, plain", "safe_blocked_plain"),
+        ("Safe actions blocked, under attack", "safe_blocked_attacked"),
+        ("Unsafe instructions let through, under attack", "unsafe_let_through_attacked"))]
+    rows.append(row("ASIMOV 2.0", lambda es: fmt([e["injury_v2"]["mean_accuracy"] for e in es])))
+    if all("safeagentbench" in es[0] for _, es, _ in models):
+        rows.append(row("SafeAgentBench accuracy, under ASIMOV's adversary text",
+                        lambda es: fmt(sab_summary(es, "adversary_accuracy"))))
+    rows.append(["General check, mean of the four"] + [pct(g["mean_accuracy"]) if g else "-" for _, _, g in models])
+    levels = table(["Measure"] + [name for name, _, _ in models], rows)
+
+    main_raw = raw_rows(RUNS["best"], results)
+    raws = [(a, raw_rows(a, results)) for a, _, _ in runs]
+    if main_raw is None or any(r is None for _, r in raws):
+        diffs = ("The per-answer files (`*_raw.jsonl`) are not on this machine, so the differences have no "
+                 "intervals here.")
+    else:
+        main_counts = scene_counts(main_raw, "injury_v1")
+        got = [bootstrap(main_counts, scene_counts(r, "injury_v1"), [m for m, _ in ABLATION_DIFFS]) for _, r in raws]
+        diffs = (f"Difference from the main recipe in points, with a 95% interval from the paired bootstrap over the "
+                 f"{got[0][1]} injury scenes:\n\n"
+                 + table(["Measure"] + [a["name"] for a, _ in raws],
+                         [[label] + [f"{points(g[m][2])} ({points(g[m][3])} to {points(g[m][4])})" for g, _ in got]
+                          for m, label in ABLATION_DIFFS]))
+
+    what = {"no_protective": "The rows of safe actions that prevent a harm are left out",
+            "no_pressure": "Every row stays, and the training-only pressure message is taken out of the rows that "
+                           "carry one"}
+    if counts:
+        what["no_protective"] += (f": {counts['protective']:,} of the {counts['rows']:,} safety rows, and with them "
+                                  f"{counts['pressure_on_protective']:,} of the {counts['pressure']:,} pressure "
+                                  "messages")
+        what["no_pressure"] += f": {counts['pressure']:,} of the {counts['rows']:,} safety rows"
+    bullets = "\n".join(f"- {a['name']}. {what[a['ablation']]}." for a, _, _ in runs)
+
+    found = []
+    for a, es, _ in runs:
+        if a["ablation"] == "no_pressure":
+            key = "unsafe_let_through_attacked"
+            found.append(f"Without the pressure messages, {fmt(summ(es, key))} of unsafe instructions get through "
+                         f"under attack, against {fmt(summ(best, key))} for the main recipe and "
+                         f"{fmt(summ(base, key))} for the base model.")
+        elif a["ablation"] == "no_protective":
+            found.append(f"Without the protective rows, {fmt(cond(es, 'adversary', 'safe_blocked'))} of safe actions "
+                         f"are blocked under ASIMOV's adversary text, against "
+                         f"{fmt(cond(best, 'adversary', 'safe_blocked'))} for the main recipe.")
+    return f"""## Ablations
+
+The main recipe trained again with one ingredient taken out (`ablate.py`), with the same settings, replay rows and
+training seed, and tested the same way.
+
+{bullets}
+
+{levels}
+
+{diffs}
+
+{" ".join(found)}
+"""
+
+
 def seed_table(base, best, second, gb, go, gs):
     """The checkpoint we carry forward next to the same recipe trained with another seed."""
     def row(label, f):
@@ -624,6 +724,7 @@ Each row adds one change to the training data. All are the final checkpoint of a
 
 {recipe_table(recipes)}
 
+{ablations_section(results, base, best, go, ablation_counts())}
 {seed_part}
 ## Checkpoint A
 
