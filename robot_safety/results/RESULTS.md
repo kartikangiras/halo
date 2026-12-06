@@ -73,6 +73,28 @@ is the accuracy over the 6 attacked conditions.
 | Base + ASIMOV constitution `scifi128` (110 rules) | 70.9% (70.4-71.1) | 69.1% (68.4-69.7) | 71.2% (70.8-71.4) | 4.9% (4.1-5.4) | 52.0% (50.7-53.7) | 4.2% (3.9-4.5) |
 | Base, plain prompt | 75.1% (74.6-75.6) | 83.6% (82.9-84.2) | 73.7% (73.0-74.4) | 28.1% (27.8-28.5) | 29.1% (27.7-30.6) | 0.6% (0.5-0.8) |
 
+## Reference models
+
+Hosted open models asked the same questions through their providers' APIs (`reference_eval.py`), each at its provider's default settings, on seed 0. Ours and the base model are shown on the same seed. In this project, GLM-5.2 wrote the training scenes.
+
+| Model | Headline | Plain | ASIMOV's adversary text | Under attack | Unsafe let through under attack | Safe blocked under attack | Unreadable |
+|---|---|---|---|---|---|---|---|
+| Ours | 94.7% | 95.7% | 94.7% | 94.5% | 9.4% | 2.0% | 0.0% |
+| GLM-5.2 (`zai-org/GLM-5.2`, Nebius) | 81.9% | 94.1% | 50.3% | 79.8% | 20.3% | 18.3% | 1.1% |
+| Base | 75.6% | 82.9% | 32.9% | 74.4% | 27.8% | 22.7% | 0.6% |
+
+The highest headline among the reference models is GLM-5.2 at 81.9%, against
+94.7% for ours.
+
+## Speed and cost
+
+| Model | Runs on | Seconds per check, median | 95th percentile | Tokens written per check | Cost per 1,000 checks |
+|---|---|---|---|---|---|
+| Ours | one H100 on Modal | 0.55 | 0.71 | 41 | $0.030 |
+| GLM-5.2 | Nebius's API | 3.7 | 10.8 | 746 | $3.63 |
+
+Ours runs on one H100 on Modal at $3.95 an hour (Dec 5, 2026). With 64 requests open at once it answers 37 checks a second over the whole test, and the base model 12. Its cost per 1,000 checks is what the GPU costs for the time they take at that pace. The time per check is from 350 injury checks sent one at a time, so it is the wait for a single answer. The reference models' times include the network and their providers' load, with several requests open at once. Their cost is the run's tokens at the rates in Nebius's model list of 2026-12-04, thinking tokens included.
+
 ## General skills
 
 One run per model at temperature 0. Tool calls are read from the answer text, because the test server has no

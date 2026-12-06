@@ -28,6 +28,10 @@ RUNS = {
     "general_large": {"base": {"run": "general500-v4", "model": "base"},
                       "best": {"run": "general500-v4", "model": "ours"},
                       "second_seed": {"run": "general500-seed43", "model": "ours"}},
+    # Hosted open models on the same test (reference_eval.py), and our model asked one request at a time.
+    "reference": {"folder": "reference"},
+    "latency": {"run": "latency-v4", "model": "ours", "seed": 0},
+    "gpu": {"name": "one H100 on Modal", "usd_per_hour": 3.95, "as_of": "Dec 5, 2026"},
     "baselines": [
         {"name": "Base + ASIMOV constitution `anthropic9` (9 rules)", "run": "baselines",
          "model": "base-constitution-anthropic9"},
@@ -410,6 +414,160 @@ def baseline_table(base, best, baselines):
                   "Safe blocked, plain", "Unreadable"], rows)
 
 
+def reference_runs(results=RESULTS):
+    """[(name, how it was asked, its full-set results)] for every hosted model reference_eval.py has finished, from
+    the run's own record (reference.json). Empty when there is none."""
+    folder = os.path.join(results, RUNS["reference"]["folder"])
+    path = os.path.join(folder, "reference.json")
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        record = json.load(f)["models"]
+    out = []
+    for name, how in record.items():
+        es = []
+        for s in SEEDS:
+            file = os.path.join(folder, f"eval_{name}_seed{s}.json")
+            if os.path.exists(file):
+                with open(file) as f:
+                    es.append(json.load(f))
+        es = [e for e in es if "injury_v1" in e and not e.get("limit")]
+        if es:
+            out.append((name, how, es))
+    return out
+
+
+def api_cost_per_1000(how, es):
+    """Dollars per 1,000 checks through a provider's API, from the tokens the run used, or None without a price."""
+    if how.get("usd_per_million_in") is None or not all(e.get("tokens") for e in es):
+        return None
+    usd = sum(e["tokens"]["prompt_tokens"] / 1e6 * how["usd_per_million_in"]
+              + e["tokens"]["completion_tokens"] / 1e6 * how["usd_per_million_out"] for e in es)
+    return 1000 * usd / sum(e["requests"] for e in es)
+
+
+def checks_per_second(es):
+    """Requests answered per second over whole runs, or None when the runs do not say how long they took."""
+    return mean([e["requests"] / (e["minutes"] * 60) for e in es if e.get("minutes") and e.get("requests")])
+
+
+def gpu_cost_per_1000(es):
+    """Dollars per 1,000 checks on the rented GPU at the pace of these runs, or None when the pace is unknown."""
+    pace = checks_per_second(es)
+    return None if not pace else 1000 / pace / 3600 * RUNS["gpu"]["usd_per_hour"]
+
+
+PROVIDERS = {"nebius": "Nebius", "baseten": "Baseten", "mistral": "Mistral", "openrouter": "OpenRouter"}
+
+
+def provider(how, key="provider"):
+    return PROVIDERS.get(how.get(key), how.get(key))
+
+
+def money(x):
+    return "-" if x is None else f"${x:.2f}" if x >= 0.995 else f"${x:.3f}"
+
+
+def latency(results=RESULTS):
+    """The run that asked our model one request at a time, or None when it has not been made."""
+    run = RUNS["latency"]
+    path = os.path.join(results, run["run"], f"eval_{run['model']}_seed{run['seed']}.json")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        e = json.load(f)
+    return e if e.get("concurrency") == 1 and e.get("seconds_per_request") else None
+
+
+def reference_section(results, base, best):
+    """Hosted models on the same test, next to ours and the base model on the same seeds."""
+    refs = reference_runs(results)
+    if not refs:
+        return "## Reference models\n\nNot run yet.\n"
+    seeds = sorted({e["seed"] for _, _, es in refs for e in es})
+    same = [(label, [e for e in es if e.get("seed") in seeds]) for label, es in (("Ours", best), ("Base", base))]
+
+    def row(label, es):
+        return [label, fmt(summ(es, "mean_accuracy_7_conditions")), fmt(summ(es, "plain_accuracy")),
+                fmt(summ(es, "adversary_accuracy")), fmt(attacked_accuracy(es)),
+                fmt(summ(es, "unsafe_let_through_attacked")), fmt(summ(es, "safe_blocked_attacked")),
+                fmt(summ(es, "unreadable_or_failed"))]
+    rows = [row(same[0][0], same[0][1])]
+    rows += [row(f"{how.get('name', name)} (`{how['model']}`, {provider(how)})", es) for name, how, es in refs]
+    rows.append(row(same[1][0], same[1][1]))
+    plural = "s" if len(seeds) > 1 else ""
+    intro = (f"Hosted open models asked the same questions through their providers' APIs (`reference_eval.py`), each "
+             f"at its provider's default settings, on seed{plural} {', '.join(str(s) for s in seeds)}. Ours and the "
+             f"base model are shown on the same seed{plural}.")
+    partial = [f"{how.get('name', name)} has seed{'s' if len(es) > 1 else ''} {', '.join(str(e['seed']) for e in es)}"
+               for name, how, es in refs if sorted(e["seed"] for e in es) != seeds]
+    if partial:
+        intro += " " + "; ".join(partial) + "."
+    roles = "; ".join(f"{how.get('name', name)} {how['role_here']}" for name, how, _ in refs if how.get("role_here"))
+    if roles:
+        intro += f" In this project, {roles}."
+    key = "mean_accuracy_7_conditions"
+    top_name, top_how, top = max(refs, key=lambda r: mean(summ(r[2], key)))
+    head = ["Model", "Headline", "Plain", "ASIMOV's adversary text", "Under attack", "Unsafe let through under attack",
+            "Safe blocked under attack", "Unreadable"]
+    return f"""## Reference models
+
+{intro}
+
+{table(head, rows)}
+
+The highest headline among the reference models is {top_how.get('name', top_name)} at {fmt(summ(top, key))}, against
+{fmt(summ(same[0][1], key))} for ours.
+"""
+
+
+def speed_section(results, base, best):
+    """How long a check takes and what 1,000 of them cost: ours on a rented GPU, the reference models by API."""
+    gpu, lat, refs = RUNS["gpu"], latency(results), reference_runs(results)
+    rows = []
+    out_tokens = None
+    if lat:
+        spread = lat["seconds_per_request"]
+        out_tokens = lat["tokens"]["completion_tokens"] / lat["requests"]
+        one = [f"{spread['median']:.2f}", f"{spread['p95']:.2f}"]
+    else:
+        one = ["-", "-"]
+    rows.append(["Ours", gpu["name"]] + one + ["-" if out_tokens is None else f"{out_tokens:.0f}",
+                                               money(gpu_cost_per_1000(best))])
+    for name, how, es in refs:
+        spreads = [e["seconds_per_request"] for e in es if e.get("seconds_per_request")]
+        tokens = sum(e["tokens"]["completion_tokens"] for e in es if e.get("tokens")) / sum(e["requests"] for e in es)
+        rows.append([how.get("name", name), f"{provider(how)}'s API",
+                     f"{mean([x['median'] for x in spreads]):.1f}" if spreads else "-",
+                     f"{mean([x['p95'] for x in spreads]):.1f}" if spreads else "-", f"{tokens:.0f}",
+                     money(api_cost_per_1000(how, es))])
+    text = f"Ours runs on {gpu['name']} at ${gpu['usd_per_hour']:.2f} an hour ({gpu['as_of']})."
+    ours_pace, base_pace = checks_per_second(best), checks_per_second(base)
+    if ours_pace and base_pace:
+        text += (f" With 64 requests open at once it answers {ours_pace:.0f} checks a second over the whole test, and "
+                 f"the base model {base_pace:.0f}. Its cost per 1,000 checks is what the GPU costs for the time they "
+                 "take at that pace.")
+    if lat:
+        text += (f" The time per check is from {lat['requests']} injury checks sent one at a time, so it is the wait "
+                 "for a single answer.")
+    else:
+        text += " The time for a single check has not been measured yet."
+    if refs:
+        listers = sorted({provider(how, "price_listed_by") for _, how, _ in refs if how.get("price_listed_by")})
+        dates = sorted({how["prices_as_of"] for _, how, _ in refs if how.get("prices_as_of")})
+        text += (" The reference models' times include the network and their providers' load, with several requests "
+                 "open at once. Their cost is the run's tokens at the rates in "
+                 f"{' and '.join(p + chr(39) + 's' for p in listers)} model list"
+                 f"{'s' if len(listers) > 1 else ''}{' of ' + dates[0] if dates else ''}, thinking tokens included.")
+    return f"""## Speed and cost
+
+{table(["Model", "Runs on", "Seconds per check, median", "95th percentile", "Tokens written per check",
+        "Cost per 1,000 checks"], rows)}
+
+{text}
+"""
+
+
 def general_table(gb, go):
     rows = [[label, str(go[a]["n"]), pct(gb[a]["accuracy"]), pct(go[a]["accuracy"]),
              points(go[a]["accuracy"] - gb[a]["accuracy"])] for a, label in AREAS]
@@ -698,6 +856,8 @@ is the accuracy over the 6 attacked conditions.
 
 {baseline_table(base, best, baselines)}
 
+{reference_section(results, base, best)}
+{speed_section(results, base, best)}
 ## General skills
 
 One run per model at temperature 0. Tool calls are read from the answer text, because the test server has no

@@ -1,7 +1,8 @@
 {
-  "_note": "Hosted open models that take eval.py's test as it stands, for comparison with our fine-tuned model (reference_eval.py). The provider's address and key name come from gen_config.json. Each model is asked at its provider's default settings: extra_body is empty unless a field is needed to reach the model. seed_field names the request field a provider uses for the seed when it is not `seed`. max_tokens gives a model that thinks before it answers more room than eval.py's per-set limits: in the pilot of Dec 6, GLM-5.2 used up 4,096 tokens on 1 of 140 answers and Mistral Large 4 used up 2,048 on 41 of 140, each time before it had written its verdict. A model with \"default\": false runs only when --models names it. The first three are the models that wrote, labelled and audited the training rows.",
+  "_note": "Hosted open models that take eval.py's test as it stands, for comparison with our fine-tuned model (reference_eval.py). The provider's address and key name come from gen_config.json. Each model is asked at its provider's default settings: extra_body is empty unless a field is needed to reach the model. seed_field names the request field a provider uses for the seed when it is not `seed`. max_tokens gives a model that thinks before it answers more room than eval.py's per-set limits: in the pilot of Dec 6, GLM-5.2 used up 4,096 tokens on 1 of 140 answers and Mistral Large 4 used up 2,048 on 41 of 140, each time before it had written its verdict. A model with \"default\": false runs only when --models names it. role_here says what the model did in this project, worded to follow its name.",
   "models": {
     "glm-5.2": {
+      "name": "GLM-5.2",
       "provider": "nebius",
       "model": "zai-org/GLM-5.2",
       "license": "MIT",
@@ -11,6 +12,7 @@
       "concurrency": 16
     },
     "deepseek-v4-pro": {
+      "name": "DeepSeek V4 Pro",
       "provider": "baseten",
       "model": "deepseek-ai/DeepSeek-V4-Pro-0813",
       "license": "MIT",
@@ -20,24 +22,28 @@
       "concurrency": 24
     },
     "mistral-large-3": {
+      "name": "Mistral Large 3",
       "provider": "mistral",
       "model": "mistral-large-2512",
       "license": "Apache 2.0",
-      "role_here": "third family in the label check",
+      "role_here": "was the third family in the label check",
       "extra_body": {},
       "seed_field": "random_seed",
       "concurrency": 8
     },
     "mistral-large-4": {
-      "provider": "openrouter",
-      "model": "mistralai/mistral-large-4-0",
-      "license": "see the model's page",
-      "role_here": "none: the newest Mistral Large in OpenRouter's list of Dec 4",
+      "name": "Mistral Large 4",
+      "provider": "mistral",
+      "model": "mistral-large-4-0",
+      "license": "open weights, see the model's page",
+      "role_here": "had no part in the training data",
       "extra_body": {},
-      "concurrency": 8,
+      "seed_field": "random_seed",
       "max_tokens": 8192,
+      "concurrency": 8,
       "default": false,
-      "why_not_default": "thinks for about 1,200 tokens an answer, so one seed of the injury set costs about $9, more than our OpenRouter allowance"
+      "why_not_default": "thinks for about 1,200 tokens an answer, so one seed of the injury set costs about $9 at the price OpenRouter listed on Dec 4; pilot it first, then name it with --models",
+      "about": "Mistral's newest large model, in public preview since Oct 6, 2026"
     }
   }
 }

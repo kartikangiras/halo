@@ -661,7 +661,7 @@ def _fake_results(results):
         os.makedirs(folder, exist_ok=True)
         for s, ev in zip(MR.SEEDS, per_seed):
             with open(os.path.join(folder, f"eval_{entry['model']}_seed{s}.json"), "w") as f:
-                json.dump(ev, f)
+                json.dump(dict(ev, seed=s, requests=6749, minutes=3.0), f)
         if general:
             with open(os.path.join(folder, f"general_{entry['model']}.json"), "w") as f:
                 json.dump(general, f)
@@ -753,6 +753,45 @@ def test_results_page(tmp):
         os.rename(os.path.join(results, entry["run"], f"general_{entry['model']}_raw.jsonl"),
                   os.path.join(tmp, f"moved_{entry['run']}_{entry['model']}.jsonl"))
 
+    check("reference models: the page says so before any has run, and ours still has its cost per 1,000 checks",
+          "## Reference models\n\nNot run yet." in page and "| Ours | one H100 on Modal | - | - | - | $0.029 |" in page
+          and "has not been measured yet" in page, page[page.find("## Reference models"):][:700])
+    ref = os.path.join(results, MR.RUNS["reference"]["folder"])
+    os.makedirs(ref)
+    asked = {"name": "Ref A", "provider": "nebius", "model": "org/a", "role_here": "wrote the training scenes",
+             "usd_per_million_in": 1.0, "usd_per_million_out": 4.0, "price_listed_by": "nebius",
+             "prices_as_of": "2026-12-04"}
+    with open(os.path.join(ref, "reference.json"), "w") as f:
+        json.dump({"models": {"ref-a": asked, "ref-b": dict(asked, name="Ref B")}}, f)
+    hosted = dict(_fake_eval(0.8, 0.2, 0.1), seed=0, requests=2000, minutes=10.0,
+                  tokens={"prompt_tokens": 500000, "completion_tokens": 1000000},
+                  seconds_per_request={"median": 3.0, "p95": 9.0, "n": 2000})
+    for name, ev in (("ref-a", hosted), ("ref-b", dict(hosted, limit=20))):  # ref-b only has a pilot
+        with open(os.path.join(ref, f"eval_{name}_seed0.json"), "w") as f:
+            json.dump(ev, f)
+    lat = MR.RUNS["latency"]
+    os.makedirs(os.path.join(results, lat["run"]))
+    with open(os.path.join(results, lat["run"], f"eval_{lat['model']}_seed{lat['seed']}.json"), "w") as f:
+        json.dump(dict(_fake_eval(0.9, 0.1, 0.0), seed=0, concurrency=1, requests=350, minutes=3.3,
+                       tokens={"prompt_tokens": 80000, "completion_tokens": 14000},
+                       seconds_per_request={"median": 0.5, "p95": 0.7, "n": 350}), f)
+    page = MR.build(results)
+    section = page[page.find("## Reference models"):page.find("## General skills")]
+    check("reference models: a finished model has a row next to ours and the base model on its seed; a pilot has none",
+          "| Ref A (`org/a`, Nebius) | 80.0% | 80.0% | 80.0% | 80.0% | 20.0% | 10.0% | 0.0% |" in section
+          and "| Ours | 94.0% |" in section and "| Base | 75.0% |" in section and "Ref B" not in section
+          and "on seed 0. Ours and the base model are shown on the same seed." in section
+          and "In this project, Ref A wrote the training scenes." in section, section[:1200])
+    check("reference models: the highest headline among them is named next to ours on the same seed",
+          "is Ref A at 80.0%, against\n94.0% for ours." in section, section[-600:])
+    check("speed and cost: ours from the one-at-a-time run and the GPU's hourly cost, a hosted model from its tokens",
+          "| Ours | one H100 on Modal | 0.50 | 0.70 | 40 | $0.029 |" in section
+          and "| Ref A | Nebius's API | 3.0 | 9.0 | 500 | $2.25 |" in section
+          and "from 350 injury checks sent one at a time" in section
+          and "at the rates in Nebius's model list of 2026-12-04" in section, section[-900:])
+    for folder in (ref, os.path.join(results, lat["run"])):
+        os.rename(folder, os.path.join(tmp, "moved_" + os.path.basename(folder)))
+    page = MR.build(results)
     check("ablations: the page says so before any has been tested", "## Ablations\n\nNot run yet." in page)
     first = MR.RUNS["ablations"][0]
     put(first, [_fake_eval(0.91, 0.11, 0.06, 0.80)] * 3, _fake_general(0.7))

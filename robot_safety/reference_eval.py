@@ -14,12 +14,14 @@ providers' addresses and key names. Every model gets eval.py's frozen system pro
 scoring, at temperature 0, so only the server differs. Three of them wrote, labelled and audited our training rows.
 
 Results go to results/reference/ (a pilot to results/reference-limit<N>/): eval_<name>_seed<s>.json with every
-answer in _raw.jsonl next to it, and summary.md. A model and seed whose result is already there with no failed
-request is not asked again; --force asks again. The cost comes from each answer's token counts and the prices
-list_models.py saved in data/models_available.json. Standard library only.
+answer in _raw.jsonl next to it, summary.md, and reference.json, which records how each model was asked and at what
+price, so make_results.py can report the run without the registry or the price list. A model and seed whose
+result is already there with no failed request is not asked again; --force asks again. The cost comes from each
+answer's token counts and the prices list_models.py saved in data/models_available.json. Standard library only.
 """
 
 import argparse
+import datetime
 import json
 import os
 import subprocess
@@ -66,10 +68,39 @@ def load_prices(path=PRICES):
 def price_of(m, prices):
     """A model's price, or None. Mistral's own model list has no prices; OpenRouter lists Mistral's models at
     Mistral's price."""
+    return price_and_lister(m, prices)[0]
+
+
+def price_and_lister(m, prices):
+    """(price or None, the provider whose model list it comes from)."""
     price = prices.get((m["provider"], m["model"]))
     if price is None and m["provider"] == "mistral":
-        price = prices.get(("openrouter", "mistralai/" + m["model"]))
-    return price
+        return prices.get(("openrouter", "mistralai/" + m["model"])), "openrouter"
+    return price, m["provider"]
+
+
+def write_record(out_dir, models, names, prices, prices_path):
+    """reference.json: how each of these models was asked and its price, merged into what earlier runs recorded."""
+    path = os.path.join(out_dir, "reference.json")
+    record = {"models": {}}
+    if os.path.exists(path):
+        with open(path) as f:
+            record = json.load(f)
+    as_of = None
+    if os.path.exists(prices_path):
+        as_of = datetime.date.fromtimestamp(os.path.getmtime(prices_path)).isoformat()
+    for n in names:
+        m = models[n]
+        price, lister = price_and_lister(m, prices)
+        record["models"][n] = {
+            "name": m.get("name", n), "provider": m["provider"], "model": m["model"], "license": m.get("license"),
+            "role_here": m.get("role_here"), "extra_body": m.get("extra_body") or {},
+            "seed_field": m.get("seed_field", "seed"), "max_tokens": m.get("max_tokens"),
+            "usd_per_million_in": price[0] if price else None, "usd_per_million_out": price[1] if price else None,
+            "price_listed_by": lister if price else None, "prices_as_of": as_of if price else None}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=1)
+    return record
 
 
 def usd(tokens, price):
@@ -246,6 +277,8 @@ def main():
             if rc != 0:
                 print(f"{n}, seed {s}: eval.py exited with {rc}; going on with the next one", flush=True)
 
+    write_record(out_dir, models, [n for n in names if any(load_result(result_path(out_dir, n, s)) for s in seeds)],
+                 prices, args.prices)
     summary = summarize(out_dir, models, names, seeds, args.limit, prices, args.data)
     with open(os.path.join(out_dir, "summary.md"), "w", encoding="utf-8") as f:
         f.write(summary)

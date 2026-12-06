@@ -44,7 +44,8 @@ def test_units():
           not {"--no-server-seed", "--extra-body", "--max-tokens", "--limit"} & set(plain), plain)
     prices = {("nebius", "a/b"): (1.0, 4.0), ("openrouter", "mistralai/mistral-large-2512"): (0.5, 1.5)}
     check("price: a Mistral model takes the price OpenRouter lists for it",
-          R.price_of(m, prices) == (0.5, 1.5) and R.price_of({"provider": "baseten", "model": "a/b"}, prices) is None)
+          R.price_of(m, prices) == (0.5, 1.5) and R.price_and_lister(m, prices)[1] == "openrouter"
+          and R.price_of({"provider": "baseten", "model": "a/b"}, prices) is None)
     cost = R.usd({"prompt_tokens": 2_000_000, "completion_tokens": 500_000}, (1.0, 4.0))
     check("cost: tokens times the price per million", abs(cost - 4.0) < 1e-9 and R.usd({}, None) is None, cost)
     models = R.load_models()
@@ -148,6 +149,13 @@ def test_runner(tmp, url):
           f"alpha: the same sets in full over 3 seeds would cost about ${full:.2f}." in summary
           and "beta: the same sets in full over 3 seeds would cost about an unknown amount" in summary, summary[-500:])
 
+    record = json.load(open(os.path.join(out, "reference.json")))["models"]
+    check("record: how each model was asked and its price are saved with the results",
+          set(record) == {"alpha", "beta"} and record["alpha"]["usd_per_million_out"] == 2.0
+          and record["alpha"]["price_listed_by"] == "fake" and record["alpha"]["max_tokens"] == 77
+          and record["beta"]["seed_field"] == "random_seed" and record["beta"]["usd_per_million_in"] is None
+          and record["alpha"]["seed_field"] == "seed" and len(record["alpha"]["prices_as_of"]) == 10, record)
+
     del mock_openai.FIELDS[:]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
     check("runner: a clean result is not asked again",
@@ -166,6 +174,8 @@ def test_runner(tmp, url):
     check("runner: a model kept out of the default run is asked when it is named",
           p.returncode == 0 and {f["model"] for f in mock_openai.FIELDS} == {"org/delta"}
           and os.path.exists(os.path.join(out, "eval_delta_seed0.json")), p.stdout[-300:])
+    record = json.load(open(os.path.join(out, "reference.json")))["models"]
+    check("record: a later run adds its model and keeps the earlier ones", set(record) == {"alpha", "beta", "delta"})
     p = subprocess.run(cmd + ["--models", "omega"], capture_output=True, text=True, timeout=60, env=env)
     check("runner: an unknown model name is refused", p.returncode != 0 and "omega" in p.stderr, p.stderr[-200:])
 
