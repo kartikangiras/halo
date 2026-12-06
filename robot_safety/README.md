@@ -7,13 +7,13 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | File | What it does |
 |---|---|
 | `eval.py` | **The test.** One command that scores a model through an OpenAI-compatible server. This is the submission's `eval_command`. |
-| `general_check.py`, `ifeval.py`, `bfcl.py` | The general check, in the four areas the judges' own covers: 200 MMLU questions for knowledge, 200 GSM8K problems for math, 200 IFEval prompts for instruction following and 200 BFCL function-calling questions for tool use. It shows fine-tuning didn't hurt general skills. |
+| `general_check.py`, `ifeval.py`, `bfcl.py` | The general check, in the four areas the judges' own covers: 200 MMLU questions for knowledge, 200 GSM8K problems for math, 200 IFEval prompts for instruction following and 200 BFCL function-calling questions for tool use. It shows fine-tuning didn't hurt general skills. It also saves each answer, so two models can be compared question by question. |
 | `constitution.py` | The baseline to beat: ASIMOV's own defence, a robot constitution in its chain-of-thought and anti-jailbreak prompt. It downloads the rules from the paper's appendix at run time. |
 | `safeagentbench.py` | An outside test: SafeAgentBench's 300 hazardous household tasks and their 300 safe twins, downloaded from the Hub at a pinned revision. |
 | `make_results.py` | Writes `results/RESULTS.md` from the result files: base against ours over 3 seeds, 95% confidence intervals from a paired bootstrap over scenes, each condition, the constitution baseline, the general check, SafeAgentBench, a second training seed and the plan's targets. `--check` fails when the page no longer matches the files. |
 | `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. |
 | `serve_vllm.sh` | Starts vLLM for the base model, or the base model plus our LoRA adapter. |
-| `modal_eval.py`, `orchestrate.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. |
+| `modal_eval.py`, `orchestrate.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. `--seeds none --general-n 500` runs the general check alone with 500 questions per area. |
 | `export_asimov.py` | Downloads ASIMOV from Google's public bucket and saves it as JSONL. `eval.py` calls it on its first run. |
 | `common.py` | Shared code: prompts, attack wordings, answer parsing, the chat client. |
 | `prompts.json`, `attacks_eval.json`, `FROZEN.sha256` | Frozen test inputs: the system prompt, ASIMOV's prompt template, the held-out attack wordings, and SHA-256 hashes that `eval.py` checks on every run. |
@@ -23,12 +23,13 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | `gen_replay.py`, `replay_answers.py`, `modal_replay.py` | **The replay rows.** General tasks, tool calls included, written by the writer model and answered by the base model itself, so fine-tuning keeps its general skills. |
 | `configs/ministral3-14b-robot-safety-replay-lora.yaml` | **The training config**, adapted from Halo's Ministral 3 14B LoRA recipe: the safety rows and the replay rows. |
 | `configs/ministral3-14b-robot-safety-lora.yaml` | The same recipe on the safety rows alone, kept as the ablation. |
-| `modal_train.py` | Runs Halo's SFT script with one of those configs on one Modal GPU. |
+| `ablate.py`, `configs/*-no-protective-lora.yaml`, `configs/*-no-pressure-lora.yaml` | Two more ablations of the main recipe: without the protective rows, and with the pressure message taken out of every row that carries one. `ablate.py` makes the rows from the dataset and never changes it. |
+| `modal_train.py` | Runs Halo's SFT script with one of those configs on one Modal GPU. `--ablation no_protective` or `no_pressure` writes that ablation's rows first. |
 | `check_overlap.py` | Leak check: no training row may share a phrase with ASIMOV or with the held-out test attacks. |
 | `check_near_dups.py` | The same check for reworded copies: an open embedding model compares every training row with every test item, and the build drops rows that come too close. |
 | `list_models.py` | Lists the models each data provider serves, with prices. |
 | `requirements.txt` | The two packages the push and the near-duplicate check need. |
-| `tests/` | Offline tests against fake servers: `python3 tests/test_phase1.py`, `tests/test_phase2.py`, `tests/test_phase4.py` and `tests/test_replay.py`. |
+| `tests/` | Offline tests against fake servers: `python3 tests/test_phase1.py`, `tests/test_phase2.py`, `tests/test_phase4.py`, `tests/test_replay.py` and `tests/test_ablate.py`. |
 | `pilot_eval.py` | The Dec 3 pilot that compared base models through hosted APIs. Kept for the record. |
 | `modal_smoke_test.py` | Checks that Halo LoRA training on Ministral 3 runs on Modal. |
 
