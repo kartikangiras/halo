@@ -558,10 +558,11 @@ def test_models_choice(tmp):
         os.environ["PORT"] = str(port)
         slow = orchestrate.run_all(HERE, os.path.join(tmp, "run_one_at_a_time"), "dummy/model", adapter, [0], 2, False,
                                    data_dir=DATA, general_cache=cache, url=f"http://127.0.0.1:{port}/v1",
-                                   models=["ours"], concurrency=1)
+                                   models=["ours"], concurrency=1, datasets="injury_v1")
         one = json.loads(slow["eval_ours_seed0.json"])
-        check("one request at a time: the concurrency reaches eval.py, and the result has the time per answer",
-              one["concurrency"] == 1 and one["seconds_per_request"]["n"] == one["requests"]
+        check("one request at a time: the concurrency and the one set reach eval.py, with the time per answer",
+              one["concurrency"] == 1 and one["seconds_per_request"]["n"] == one["requests"] == 14
+              and "injury_v2" not in one
               and json.loads(files["general_ours.json"]) and "concurrency" not in g, (one.get("concurrency"),))
         summary = orchestrate.summarize(files, "general-only", [], 0)
         check("general check alone: the summary is the general table",

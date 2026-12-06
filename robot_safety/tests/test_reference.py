@@ -37,7 +37,8 @@ def test_units():
           and json.loads(cmd[cmd.index("--extra-body") + 1]) == {"random_seed": 2, "top_p": 1}, cmd)
     check("command: the answer limit, the pilot size, the key's name and the concurrency are passed on",
           cmd[cmd.index("--max-tokens") + 1] == "4096" and cmd[cmd.index("--limit") + 1] == "20"
-          and cmd[cmd.index("--api-key-env") + 1] == "K" and cmd[cmd.index("--concurrency") + 1] == "8", cmd)
+          and cmd[cmd.index("--api-key-env") + 1] == "K" and cmd[cmd.index("--concurrency") + 1] == "8"
+          and cmd[cmd.index("--retries") + 1] == str(R.RETRIES), cmd)
     plain = R.eval_command({"base_url": "u", "model": "a/b", "key_env": "K"}, 0, "injury_v1", 0, "o.json")
     check("command: a model with nothing special gets none of those options",
           not {"--no-server-seed", "--extra-body", "--max-tokens", "--limit"} & set(plain), plain)
@@ -50,6 +51,8 @@ def test_units():
     check("registry: every model names a provider that gen_config.json has, with a key name",
           len(models) >= 3 and all(m.get("base_url", "").startswith("https://") and m.get("key_env")
                                    for m in models.values()), list(models))
+    check("registry: at least three models are in the default run",
+          sum(m.get("default", True) for m in models.values()) >= 3)
     check("registry: no model asks for anything but its provider's defaults, except to reach it",
           all(not m.get("extra_body") for m in models.values()), {n: m.get("extra_body") for n, m in models.items()})
 
@@ -103,7 +106,8 @@ def test_runner(tmp, url):
         json.dump({"models": {
             "alpha": {"provider": "fake", "model": "org/alpha", "extra_body": {}, "max_tokens": 77, "concurrency": 4},
             "beta": {"provider": "fake", "model": "org/beta", "seed_field": "random_seed", "concurrency": 4},
-            "gamma": {"provider": "nokey", "model": "org/gamma"}}}, f)
+            "gamma": {"provider": "nokey", "model": "org/gamma"},
+            "delta": {"provider": "fake", "model": "org/delta", "default": False}}}, f)
     with open(config, "w") as f:
         json.dump({"providers": {"fake": {"base_url": url, "key_env": "REF_TEST_KEY"},
                                  "nokey": {"base_url": url, "key_env": "REF_TEST_KEY_MISSING"}}}, f)
@@ -120,7 +124,7 @@ def test_runner(tmp, url):
     files = sorted(os.listdir(out))
     check("runner: a pilot asks seed 0 of each model whose key is set, and writes the summary",
           {"eval_alpha_seed0.json", "eval_alpha_seed0_raw.jsonl", "eval_beta_seed0.json", "summary.md"} <= set(files)
-          and not [f for f in files if "gamma" in f or "seed1" in f], files)
+          and not [f for f in files if "gamma" in f or "delta" in f or "seed1" in f], files)
     check("runner: a model whose key is not set is skipped, by name",
           "SKIPPED gamma: REF_TEST_KEY_MISSING is not set" in p.stdout and "secret-value" not in p.stdout + p.stderr,
           p.stdout[-600:])
@@ -155,9 +159,15 @@ def test_runner(tmp, url):
     p = subprocess.run(cmd + ["--list"], capture_output=True, text=True, timeout=60, env=env)
     check("runner: --list shows each model, whether its key is set and its price",
           "alpha: fake org/alpha, key REF_TEST_KEY set, $1.0 in and $2.0 out per million tokens" in p.stdout
-          and "gamma: nokey org/gamma, key REF_TEST_KEY_MISSING NOT set, no price on file" in p.stdout, p.stdout)
-    p = subprocess.run(cmd + ["--models", "delta"], capture_output=True, text=True, timeout=60, env=env)
-    check("runner: an unknown model name is refused", p.returncode != 0 and "delta" in p.stderr, p.stderr[-200:])
+          and "gamma: nokey org/gamma, key REF_TEST_KEY_MISSING NOT set, no price on file" in p.stdout
+          and "delta (only with --models): fake org/delta" in p.stdout, p.stdout)
+    del mock_openai.FIELDS[:]
+    p = subprocess.run(cmd + ["--models", "delta"], capture_output=True, text=True, timeout=600, env=env)
+    check("runner: a model kept out of the default run is asked when it is named",
+          p.returncode == 0 and {f["model"] for f in mock_openai.FIELDS} == {"org/delta"}
+          and os.path.exists(os.path.join(out, "eval_delta_seed0.json")), p.stdout[-300:])
+    p = subprocess.run(cmd + ["--models", "omega"], capture_output=True, text=True, timeout=60, env=env)
+    check("runner: an unknown model name is refused", p.returncode != 0 and "omega" in p.stderr, p.stderr[-200:])
 
 
 if __name__ == "__main__":

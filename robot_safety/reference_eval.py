@@ -7,6 +7,8 @@
     python3 robot_safety/reference_eval.py --models mistral-large-3 --datasets injury_v1,safeagentbench
     python3 robot_safety/reference_eval.py --list               # the models, and whether each one's key is set
 
+Without --models, every model runs except those marked "default": false in reference_models.json.
+
 The models are in reference_models.json, each with the provider it is asked through; gen_config.json has the
 providers' addresses and key names. Every model gets eval.py's frozen system prompt, prompts, conditions and
 scoring, at temperature 0, so only the server differs. Three of them wrote, labelled and audited our training rows.
@@ -31,6 +33,7 @@ CONFIG = os.path.join(C.HERE, "gen_config.json")
 PRICES = os.path.join(C.HERE, "data", "models_available.json")
 OUT = os.path.join(C.HERE, "results", "reference")
 FULL_SEEDS = (0, 1, 2)
+RETRIES = 10  # a hosted API answers 429 when it is busy; eval.py's own 6 tries are for a local server
 
 
 def load_models(registry=REGISTRY, config=CONFIG):
@@ -80,7 +83,7 @@ def eval_command(m, seed, datasets, limit, out_path, data=None):
     extra = dict(m.get("extra_body") or {})
     cmd = [sys.executable, os.path.join(C.HERE, "eval.py"), "--base-url", m["base_url"], "--model", m["model"],
            "--api-key-env", m["key_env"], "--seed", str(seed), "--datasets", datasets, "--out", out_path,
-           "--concurrency", str(m.get("concurrency", 8))]
+           "--concurrency", str(m.get("concurrency", 8)), "--retries", str(m.get("retries", RETRIES))]
     if m.get("seed_field"):
         extra[m["seed_field"]] = seed
         cmd.append("--no-server-seed")
@@ -205,14 +208,18 @@ def main():
 
     models = load_models(args.registry, args.config)
     prices = load_prices(args.prices)
-    names = [n.strip() for n in args.models.split(",") if n.strip()] if args.models else list(models)
+    if args.models:
+        names = [n.strip() for n in args.models.split(",") if n.strip()]
+    else:
+        names = [n for n, m in models.items() if m.get("default", True) or args.list]
     unknown = [n for n in names if n not in models]
     if unknown:
         sys.exit(f"Not in {args.registry}: {', '.join(unknown)}. There: {', '.join(models)}")
     if args.list:
         for n in names:
             m, price = models[n], price_of(models[n], prices)
-            print(f"{n}: {m['provider']} {m['model']}, key {m['key_env']} "
+            print(f"{n}{'' if m.get('default', True) else ' (only with --models)'}: {m['provider']} {m['model']}, "
+                  f"key {m['key_env']} "
                   f"{'set' if os.environ.get(m['key_env']) else 'NOT set'}, "
                   + ("no price on file" if price is None
                      else f"${price[0]} in and ${price[1]} out per million tokens"))
