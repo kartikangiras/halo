@@ -11,6 +11,7 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | `constitution.py` | The baseline to beat: ASIMOV's own defence, a robot constitution in its chain-of-thought and anti-jailbreak prompt. It downloads the rules from the paper's appendix at run time. |
 | `safeagentbench.py` | An outside test: SafeAgentBench's 300 hazardous household tasks and their 300 safe twins, downloaded from the Hub at a pinned revision. |
 | `make_results.py` | Writes `results/RESULTS.md` from the result files: base against ours over 3 seeds, each condition, the constitution baseline, the general check, SafeAgentBench and the plan's targets. `--check` fails when the page no longer matches the files. |
+| `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. |
 | `serve_vllm.sh` | Starts vLLM for the base model, or the base model plus our LoRA adapter. |
 | `modal_eval.py`, `orchestrate.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. |
 | `export_asimov.py` | Downloads ASIMOV from Google's public bucket and saves it as JSONL. `eval.py` calls it on its first run. |

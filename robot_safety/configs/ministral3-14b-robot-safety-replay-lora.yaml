@@ -13,7 +13,7 @@ use_liger_kernel: false               # Liger has no applier for this class; on,
 
 # --- Dataset ---
 # The dataset's own train and test splits (no test_size): the test split is 5% of each kind of row.
-# The replay rows are general tasks answered by the base model itself (gen_replay.py), about a tenth of the
+# The replay rows are general tasks answered by the base model itself (gen_replay.py), about a fifth of the
 # rows. Without them the adapter kept its safety score but wrote tool calls in a broken format (Dec 5).
 dataset:
 - "kartikangiras/robot-safety-sft"          # the default configuration: the safety rows
@@ -33,7 +33,7 @@ lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|
 seed: 42
 per_device_train_batch_size: 16
 per_device_eval_batch_size: 16
-gradient_accumulation_steps: 2        # 32 rows a step, about 410 steps an epoch
+gradient_accumulation_steps: 2        # 32 rows a step, about 456 steps an epoch
 num_train_epochs: 2.0
 gradient_checkpointing_kwargs:
   use_reentrant: false

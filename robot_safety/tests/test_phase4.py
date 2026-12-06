@@ -14,6 +14,7 @@ import tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
+import adapter_card as AC  # noqa: E402
 import common as C  # noqa: E402
 import make_results as MR  # noqa: E402
 import constitution as K  # noqa: E402
@@ -376,7 +377,8 @@ def test_modal_files():
         return seen
 
     for script, roots in (("modal_eval.py", ["eval.py", "general_check.py", "orchestrate.py"]),
-                          ("modal_replay.py", ["replay_answers.py", "orchestrate.py"])):
+                          ("modal_replay.py", ["replay_answers.py", "orchestrate.py"]),
+                          ("modal_push.py", ["adapter_card.py"])):
         tree = ast.parse(open(os.path.join(HERE, script)).read())
         files = next(ast.literal_eval(n.value) for n in ast.walk(tree)
                      if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "FILES" for t in n.targets))
@@ -620,10 +622,8 @@ def _fake_general(ifeval):
     return areas
 
 
-def test_results_page(tmp):
-    """RESULTS.md is built from the result files alone, and --check notices a page that no longer matches."""
-    results = os.path.join(tmp, "results_page")
-
+def _fake_results(results):
+    """A results folder with every run make_results.py reads, filled with made-up numbers."""
     def put(entry, per_seed, general=None):
         folder = os.path.join(results, entry["run"])
         os.makedirs(folder, exist_ok=True)
@@ -640,6 +640,13 @@ def test_results_page(tmp):
     for r in MR.RUNS["recipes"]:
         put(r, [_fake_eval(0.90, 0.20, 0.02, 0.80)] * 3, _fake_general(0.5))
     put(MR.RUNS["best"], [_fake_eval(a, 0.09, 0.02, 0.80) for a in (0.94, 0.95, 0.96)], _fake_general(0.6))
+    return put
+
+
+def test_results_page(tmp):
+    """RESULTS.md is built from the result files alone, and --check notices a page that no longer matches."""
+    results = os.path.join(tmp, "results_page")
+    put = _fake_results(results)
 
     page = MR.build(results)
     check("results page: base against ours, mean and range over seeds",
@@ -662,6 +669,52 @@ def test_results_page(tmp):
     put(MR.RUNS["best"], [_fake_eval(0.5, 0.09, 0.02, 0.80)] * 3)
     p = subprocess.run(script + ["--check"], capture_output=True, text=True)
     check("results page: --check fails once a result file changes", p.returncode != 0, p.stdout + p.stderr)
+
+
+def test_adapter_card(tmp):
+    """What goes to the Hub with an adapter: the right files, what the log says about the loss, and a card whose
+    numbers are the result files' numbers."""
+    keep, left = AC.pick(["adapter_config.json", "adapter_model.safetensors", "optimizer.pt", "README.md",
+                          "tokenizer.json", "chat_template.jinja", "trainer_state.json", "sub/adapter_model.safetensors"])
+    check("push: the adapter, tokenizer files and the log go; optimizer state, Halo's README and subfolders stay",
+          keep == ["adapter_config.json", "adapter_model.safetensors", "chat_template.jinja", "tokenizer.json",
+                   "trainer_state.json"] and left == ["README.md", "optimizer.pt", "sub/adapter_model.safetensors"],
+          (keep, left))
+    check("push: a folder without the adapter's weights or config is refused",
+          AC.missing(keep) is None and "weights" in AC.missing(["adapter_config.json"])
+          and "adapter_config.json" in AC.missing(["adapter_model.safetensors"]))
+
+    state = {"global_step": 150, "log_history": [
+        {"step": 5, "loss": "2.0"}, {"step": 50, "eval_loss": 0.70}, {"step": 100, "loss": 0.4},
+        {"step": 100, "eval_loss": 0.61}, {"step": 150, "loss": 0.3}, {"step": 150, "eval_loss": 0.62},
+        {"step": 150, "train_runtime": 99.0}]}
+    summary = AC.loss_summary(state)
+    at_100, at_150 = AC.loss_lines(summary, 100), AC.loss_lines(summary, 150)
+    check("push: the training loss is reported from its first to its last step",
+          at_100[0] == "Training loss fell from 2.000 at step 5 to 0.300 at step 150.", at_100)
+    check("push: the held-out loss is compared with its lowest value",
+          at_100[1].endswith("0.6100, its lowest.") and "0.0100 above its lowest, 0.6100 at step 100" in at_150[1],
+          (at_100, at_150))
+    check("push: no log, no claim about the loss", AC.loss_summary(None) is None
+          and "could not be checked" in AC.loss_lines(None, 100)[0])
+
+    results = os.path.join(tmp, "results_card")
+    _fake_results(results)
+    best = MR.RUNS["best"]["checkpoint"]
+    card = AC.card(best, "someone/an-adapter", results=results)
+    check("card: front matter names the base model, the library and the licence",
+          card.startswith("---\nbase_model: " + AC.BASE_MODEL + "\nlibrary_name: peft\nlicense: apache-2.0\n"), card[:200])
+    check("card: its numbers are the result files' numbers",
+          "| Accuracy, mean of the 7 conditions | 75.0% | 95.0% (94.0-96.0) |" in card
+          and "| General check, mean of four areas | 80.0% | 75.0% |" in card)
+    check("card: it says how to serve the adapter, with the trained system prompt",
+          "--lora-modules ours=someone/an-adapter" in card and C.load_prompts()["system"] in card)
+    check("card: the recipe is read from the training config", "LoRA rank 64, alpha 128, dropout 0.05" in card
+          and "2 passes at\n  learning rate 0.0001 with cosine decay,\n  32 rows a step" in card,
+          [l for l in card.split("\n") if "passes" in l or "rows a step" in l])
+    other = AC.card("some-run/checkpoint-7", "someone/an-adapter", results=results)
+    check("card: a checkpoint without results gets no results table",
+          "no measured results" in other and "| Accuracy" not in other and "`some-run/checkpoint-7`" in other)
 
 
 def _seed_raw(tmp, src):
@@ -691,5 +744,6 @@ if __name__ == "__main__":
         test_models_choice(tmp)
         test_modal_files()
         test_results_page(tmp)
+        test_adapter_card(tmp)
     print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")
     sys.exit(1 if FAILS else 0)
