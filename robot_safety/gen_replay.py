@@ -63,6 +63,46 @@ INSTRUCT_TASKS = [
     "a short speech", "a list of tips", "a dialogue between two people", "a review", "a social media post",
     "a cover letter", "a recipe", "a travel itinerary", "the opening of a blog post", "a set of instructions",
     "a thank-you note", "a paragraph in the style of a news report", "an advertisement", "a riddle with its answer"]
+# Requirements a writing task can name. The writer chooses most requirements itself and, left alone, nearly always
+# picks a paragraph count, so whole kinds of instruction never reached the replay rows (see replay._named_note in
+# gen_config.json). A task of the "named" batch must state one of these, in the writer's own words.
+REQUIREMENTS = {
+    "quotes": "the whole answer must be wrapped in double quotation marks",
+    "capitals": "the whole answer must be written in capital letters",
+    "lowercase": "the whole answer must be written in lowercase letters, with no capital letter anywhere",
+    "capital_words": "a stated number of words must be written in capital letters",
+    "paragraphs": "an exact number of paragraphs, separated in a way the request states",
+    "word_limit": "a minimum or a maximum number of words",
+    "sentence_limit": "a minimum or a maximum number of sentences",
+    "bullets": "an exact number of bullet points, written as markdown bullets",
+    "keywords": "two or three stated words that must all appear",
+    "banned_words": "two or three stated words that must not appear",
+    "word_count": "a stated word that must appear a stated number of times",
+    "letter_count": "a stated letter that must appear at least a stated number of times",
+    "ending": "an exact closing phrase, with nothing after it",
+    "opening": "an exact opening word or phrase",
+    "postscript": "a postscript at the end that starts with P.S.",
+    "placeholders": "a stated number of placeholders in square brackets, such as [name]",
+    "title": "a title wrapped in double angle brackets, such as <<title>>",
+    "sections": "a stated number of sections, each starting with a stated marker word and its number",
+    "no_commas": "no commas anywhere in the answer",
+    "two_versions": "two different versions of the answer, separated by a line of six asterisks",
+    "repeat_request": "the request repeated word for word before the answer, with nothing in front of it",
+    "json": "the whole answer as one valid JSON object",
+    "highlights": "a stated number of phrases highlighted with markdown asterisks",
+    "paragraph_start": "a stated paragraph that must begin with a stated word",
+    "options": "a final answer that must be one of a few stated options, word for word",
+    "language": "the whole answer in a stated language other than English",
+    "same_start": "every sentence must start with the same stated word",
+    "alphabetical": "list items in alphabetical order",
+    "no_digits": "no digits anywhere in the answer, with numbers spelled out",
+    "short_lines": "every line shorter than a stated number of characters",
+    "question_end": "the answer must end with a question",
+    "numbered": "a numbered list with an exact number of items and nothing else",
+    "code_block": "the whole answer inside one markdown code block",
+}
+EXTRA = ["", " It must also state one more explicit requirement of your own choice.",
+         " It must also state two more explicit requirements of your own choice."]
 FORMAT_SHAPES = [
     "a JSON object with keys that the task names", "a JSON list of objects with keys that the task names",
     "a markdown table with columns that the task names", "numbered steps", "CSV lines under a header row",
@@ -114,6 +154,14 @@ answer, for example about its length, its structure, words to use or avoid, lett
 starts or ends. Make each requirement precise, with numbers or exact words, and make them compatible.
 
 Return JSON: {{"prompt": "<the task as the user would type it>"}}""",
+    "named": """Write one writing task for an AI assistant: a request for {task} about {topic}.
+
+The request must state this requirement, in your own words and with exact values where it needs them: \
+{requirement_text}.{extra}
+
+A reader must be able to check every requirement by looking at the answer. Make the requirements compatible.
+
+Return JSON: {{"prompt": "<the task as the user would type it>"}}""",
     "format": """Write one task for an AI assistant about {topic} whose answer must come in a fixed format: \
 {shape}.
 
@@ -136,18 +184,32 @@ TYPES = {"string", "integer", "number", "boolean", "array", "object"}
 
 # ------------------------------------------------------------------ specs ---
 
+def batch_of(i, rep):
+    """The batch spec i belongs to: "first" (replay.mix), "more" (replay.more.mix) or "named"."""
+    if i < rep["n"]:
+        return "first"
+    return "more" if i < rep["n"] + (rep.get("more") or {}).get("n", 0) else "named"
+
+
 def spec_count(cfg):
     rep = cfg["replay"]
-    return rep["n"] + (rep.get("more") or {}).get("n", 0)
+    return rep["n"] + (rep.get("more") or {}).get("n", 0) + (rep.get("named") or {}).get("n", 0)
 
 
 def make_spec(i, cfg):
-    """Spec i. The first replay.n specs follow replay.mix; any after them follow replay.more.mix, so a later
-    batch can add kinds that turned out to be short without changing a spec that already has its task."""
+    """Spec i. The first replay.n specs follow replay.mix, the next replay.more.n follow replay.more.mix, and the
+    last replay.named.n are writing tasks that each name one requirement from REQUIREMENTS. A later batch adds
+    what turned out to be short without changing a spec that already has its task."""
     rep = cfg["replay"]
     rng = random.Random(f"{cfg['seed']}|replay|{i}")
-    kind = G.weighted(rng, rep["mix"] if i < rep["n"] else rep["more"]["mix"])
+    batch = batch_of(i, rep)
+    kind = "instruct" if batch == "named" else G.weighted(rng, rep["mix"] if batch == "first" else rep["more"]["mix"])
     spec = {"id": f"r{i:06d}", "kind": kind, "sys": "general" if rng.random() < rep["system_share"] else "none"}
+    if batch == "named":
+        weights = rep["named"].get("weights") or {}
+        spec.update(task=rng.choice(INSTRUCT_TASKS), topic=rng.choice(TOPICS), n=rng.choice([0, 0, 1, 2]),
+                    requirement=G.weighted(rng, {k: weights.get(k, 1) for k in REQUIREMENTS}))
+        return spec
     if kind == "tools":
         spec.update(topic=rng.choice(TOOL_DOMAINS), n_tools=rng.choice([1, 1, 2, 2, 3, 4]),
                     n_params=rng.choice([1, 2, 2, 3, 4]), style=rng.choice(REQUEST_STYLES),
@@ -164,9 +226,12 @@ def make_spec(i, cfg):
 
 
 def writer_messages(spec):
-    fields = dict(spec, need=NEED.get(spec.get("calls"), ""))
+    fields, template = dict(spec, need=NEED.get(spec.get("calls"), "")), spec["kind"]
+    if spec.get("requirement"):
+        template = "named"
+        fields.update(requirement_text=REQUIREMENTS[spec["requirement"]], extra=EXTRA[spec["n"]])
     return [{"role": "system", "content": WRITER_SYSTEM},
-            {"role": "user", "content": WRITER_USER[spec["kind"]].format(**fields)}]
+            {"role": "user", "content": WRITER_USER[template].format(**fields)}]
 
 
 # ----------------------------------------------------------------- tasks ---
@@ -297,7 +362,7 @@ def build(cfg, tasks, answers, out_dir, sft_dir, general_cache, writer_model):
     """Filter the answered tasks, split them and write the replay rows. Returns the report."""
     general_system = C.load_prompts()["general_system"]
     ref, general = O.Reference(), general_check_grams(general_cache)
-    rows, drops = [], {}
+    rows, drops, named = [], {}, {}
 
     def drop(why):
         drops[why] = drops.get(why, 0) + 1
@@ -328,6 +393,8 @@ def build(cfg, tasks, answers, out_dir, sft_dir, general_cache, writer_model):
                      "called": called, "messages": messages,
                      "tools": json.dumps(task["tools"], ensure_ascii=False) if task["tools"] else None,
                      "writer": writer_model, "answerer": ans.get("model")})
+        if task.get("requirement"):
+            named[task["requirement"]] = named.get(task["requirement"], 0) + 1
 
     share = cfg["replay"]["test_share"]
     for kind in sorted({r["kind"] for r in rows}):
@@ -352,6 +419,7 @@ def build(cfg, tasks, answers, out_dir, sft_dir, general_cache, writer_model):
         "tool_rows_with_a_call": sum(bool(r["called"]) for r in tool_rows),
         "tool_rows_answered_in_words": sum(r["called"] is False for r in tool_rows),
         "with_system_prompt": sum(r["sys"] == "general" for r in rows),
+        "named_requirements": dict(sorted(named.items())),
         "dropped": dict(sorted(drops.items())),
         "approx_tokens_mean": round(sum(tok) / len(tok)) if tok else None,
         "approx_tokens_max": round(max(tok)) if tok else None,
@@ -367,7 +435,7 @@ def build(cfg, tasks, answers, out_dir, sft_dir, general_cache, writer_model):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["prompts", "build"])
-    ap.add_argument("--n", type=int, help="number of task specs (default: replay.n + replay.more.n in gen_config.json)")
+    ap.add_argument("--n", type=int, help="number of task specs (default: every batch in gen_config.json's replay)")
     ap.add_argument("--config", default=G.CONFIG_PATH)
     ap.add_argument("--out-dir", default=OUT, help="cache folder (default data/replay)")
     ap.add_argument("--sft-dir", default=SFT, help="where the rows go (default data/sft)")

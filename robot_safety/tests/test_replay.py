@@ -10,6 +10,7 @@ Base-model replies: a call to the first function offered, with 1 for each requir
 </s>; plain words otherwise; the answer to task number 7 is cut off at the length limit (answer_cut_off).
 No network, no GPU.
 """
+import collections
 import json
 import os
 import subprocess
@@ -102,10 +103,22 @@ def test_units():
     mix = cfg["replay"]["mix"]
     share = {k: sum(s["kind"] == k for s in specs[:n]) / n for k in R.KINDS}
     check("specs: every kind near its share", all(abs(share[k] - mix[k]) < 0.04 for k in R.KINDS), share)
-    more = cfg["replay"].get("more") or {}
-    later = {s["kind"] for s in specs[n:]}
-    check("specs: the later batch holds only its own kinds", total == n + more.get("n", 0)
+    more, named = cfg["replay"].get("more") or {}, cfg["replay"].get("named") or {}
+    m = n + more.get("n", 0)
+    later = {s["kind"] for s in specs[n:m]}
+    check("specs: the later batch holds only its own kinds", total == m + named.get("n", 0)
           and later <= set(more.get("mix", {})), later)
+    last = specs[m:]
+    check("specs: every task of the named batch is a writing task that names one requirement",
+          all(s["kind"] == "instruct" and R.REQUIREMENTS[s["requirement"]] in R.writer_messages(s)[1]["content"]
+              for s in last) and not any(s.get("requirement") for s in specs[:m]), len(last))
+    seen = collections.Counter(s["requirement"] for s in last)
+    check("specs: every requirement kind is named, the weighted ones most often",
+          set(seen) == set(R.REQUIREMENTS) and [k for k, _ in seen.most_common(2)] == ["quotes", "capitals"],
+          seen.most_common(4))
+    check("specs: a named task asks for none, one or two more requirements",
+          {s["n"] for s in last} == {0, 1, 2} and "one more explicit requirement" in
+          R.writer_messages(next(s for s in last if s["n"] == 1))[1]["content"])
     check("specs: the same spec every time", R.make_spec(5, cfg) == R.make_spec(5, cfg))
     check("specs: every writer prompt fills in",
           all(len(R.writer_messages(s)[1]["content"]) > 80 for s in specs[:200]))
@@ -214,6 +227,10 @@ def test_pipeline(tmp):
               and rep["dropped"] == {"answer_cut_off": 1, "overlaps_general_check": 3}, (rep["rows"], rep["dropped"]))
         rows = C.load_jsonl(os.path.join(sft_dir, "replay_train.jsonl")) + \
             C.load_jsonl(os.path.join(sft_dir, "replay_test.jsonl"))
+        check("build: a run without named tasks reports none", rep["named_requirements"] == {}, rep["named_requirements"])
+        note = D.named_note({"named_requirements": {"quotes": 3, "capitals": 2}})
+        check("card: the named tasks get one sentence, and none when there are none",
+              "5 of the writing tasks" in note and "2 kinds" in note and D.named_note({}) == "", note)
         check("rows: train and test files hold every row", len(rows) == 47 and rep["train"] + rep["test"] == 47
               and 1 <= rep["test"] <= 6, (len(rows), rep["train"], rep["test"]))
         check("rows: all have the same columns", len({tuple(sorted(r)) for r in rows}) == 1)

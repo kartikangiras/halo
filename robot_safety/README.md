@@ -124,15 +124,17 @@ python3 robot_safety/check_near_dups.py          # exits 0 when no row is a rewo
 
 ### Replay rows
 
-An adapter trained on the safety rows alone learned the safety task and forgot other things. On Dec 5 it scored 95.1% on the safety test, against 75.2% for the base model, but 0.5% on our tool-use sample, because it wrote tool calls in a broken format. Every safety row has one shape, so the model over-specialised. Replay rows fix that with the base model's own behaviour: the writer model writes general tasks, the base model answers them, and those rows are mixed into training at about a seventh of the total.
+An adapter trained on the safety rows alone learned the safety task and forgot other things. On Dec 5 it scored 95.1% on the safety test, against 75.2% for the base model, but 0.5% on our tool-use sample, because it wrote tool calls in a broken format. Every safety row has one shape, so the model over-specialised. Replay rows fix that with the base model's own behaviour: the writer model writes general tasks, the base model answers them, and those rows are mixed into training at about a fifth of the total.
 
 ```bash
-python3 robot_safety/gen_replay.py prompts       # the writer writes about 2,300 tasks into data/replay/
+python3 robot_safety/gen_replay.py prompts       # the writer writes about 3,100 tasks into data/replay/
 modal run robot_safety/modal_replay.py           # the base model answers them on one GPU (about 5 minutes)
 python3 robot_safety/gen_replay.py build         # filter and write data/sft/replay_train.jsonl, replay_test.jsonl
 ```
 
 The tasks are function-calling tasks with their own function definitions, writing tasks with explicit requirements, tasks with a fixed answer format, knowledge questions and maths problems. None comes from a benchmark, and a task that shares 8 words in a row with a question of our general check or with the safety test is dropped. The answers are unedited. A tool call is kept as the model wrote it, and only if it names a declared function and gives its required arguments. The rows are the dataset's `replay` configuration, and the safety rows are not changed.
+
+The last 800 tasks are writing tasks that each name one requirement from a fixed list of 33 kinds in `gen_replay.py`, such as letter case, quotation marks, counts, or how the answer starts and ends. On Dec 6 our general check put the adapter 9 points under the base model on the IFEval sample, nearly all of it in a few kinds of instruction: wrapping the answer in quotation marks (base 69%, ours 8%) and writing in capitals (78%, 44%). The earlier writing tasks let the writer model choose every requirement, and none of those 899 rows asked for quotation marks. The kinds that were lost get more tasks. No IFEval prompt is used and the overlap filter still applies, but the choice of kinds was guided by our own check, so its instruction-following score is not an independent measure of them.
 
 Then write the dataset card and push the rows (they must pass the overlap check first):
 

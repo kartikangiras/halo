@@ -77,6 +77,17 @@ def replay_yaml(replay):
             "  - split: test\n    path: replay_test.jsonl\n")
 
 
+def named_note(replay):
+    """One sentence on the writing tasks that name a requirement, when the replay rows hold any."""
+    named = replay.get("named_requirements") or {}
+    if not named:
+        return ""
+    return (f" {sum(named.values()):,} of the writing tasks each name one requirement from a fixed list of "
+            f"{len(named)} kinds, such as letter case, quotation marks, counts, or how the answer starts and ends. "
+            "We added them after our general check showed which kinds of instruction the adapter had stopped "
+            "following, so that check is not an independent measure of those kinds.")
+
+
 def replay_section(replay):
     """The card's section on the replay rows, from gen_replay.py's report; nothing when there are none."""
     if not replay:
@@ -95,7 +106,7 @@ formatting instructions.
 - **Tasks.** `{replay['writer']}` wrote each task from a spec: function-calling tasks with their own function
   definitions ({k['tools']:,}), writing tasks with explicit requirements ({k['instruct']:,}), tasks with a fixed
   answer format ({k['format']:,}), knowledge questions ({k['knowledge']:,}) and maths problems ({k['math']:,}).
-  None is taken from a benchmark.
+  None is taken from a benchmark.{named_note(replay)}
 - **Answers.** The base model answered each task once, at temperature 0, through the same vLLM setup as the test.
   The answers are unedited. A tool call is stored as the model wrote it, `[TOOL_CALLS]name[ARGS]{{...}}`, and kept
   only if it names a declared function and gives its required arguments: {replay['tool_rows_with_a_call']:,} tool
