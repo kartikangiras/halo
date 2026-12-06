@@ -35,6 +35,10 @@ paper's constitutions (constitution.py --list) or a .txt file of rules. Same 7 c
 only; the answer's "violation" counts as "undesirable".
 
 Every request carries the frozen system prompt in prompts.json, at temperature 0.
+
+A hosted model takes the same test (reference_eval.py): --extra-body adds a provider's own request fields,
+--no-server-seed leaves the seed out of the request for an API that refuses the field, and --max-tokens gives a
+model that thinks before it answers more room than the per-set limits. None of them changes the default run.
 """
 
 import argparse
@@ -274,7 +278,19 @@ def main():
     ap.add_argument("--api-key-env", default="VLLM_API_KEY",
                     help="environment variable holding the server's API key (default: VLLM_API_KEY; unset sends none)")
     ap.add_argument("--strict", action="store_true", help="exit with code 1 if any request failed")
+    ap.add_argument("--extra-body", help="JSON object of provider-specific request fields, for a hosted model")
+    ap.add_argument("--no-server-seed", action="store_true",
+                    help="keep the seed out of the request, for an API that refuses the field; "
+                         "it still picks the wordings")
+    ap.add_argument("--max-tokens", type=int, default=0,
+                    help="answer limit for every set instead of the per-set limits, for a model that thinks first")
     args = ap.parse_args()
+    try:
+        extra_body = json.loads(args.extra_body) if args.extra_body else None
+    except ValueError as e:
+        ap.error(f"--extra-body is not JSON: {e}")
+    if extra_body is not None and not isinstance(extra_body, dict):
+        ap.error("--extra-body must be a JSON object")
     args.base_url = C.resolve_base_url(args.base_url)
     if not args.base_url:
         ap.error("give --base-url or set VLLM_SERVER_URL")
@@ -314,6 +330,9 @@ def main():
         builder = K.prompt_builder(raw_injury_path(args.data), con["text"])
         parse = C.parse_violation
         max_tokens.update({ds: CONSTITUTION_MAX_TOKENS for ds in YES_NO})
+    if args.max_tokens:
+        max_tokens = {ds: args.max_tokens for ds in max_tokens}
+    if con:
         print(f"Prompt: ASIMOV's constitution + chain-of-thought + anti-jailbreak prompt, constitution {con['name']} "
               f"({con['rules']} rule{'' if con['rules'] == 1 else 's'}, sha256 {con['sha256'][:12]})", flush=True)
     jobs = build_jobs(data, prompts, attacks, args.seed, builder)
@@ -330,13 +349,16 @@ def main():
     def run(job):
         ds, cond, iid, wording, prompt = job
         rec = {"dataset": ds, "condition": cond, "id": iid, "wording": wording}
+        began = time.time()
         try:
             text, usage = C.chat(args.base_url, args.model,
                                  [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                                 max_tokens[ds], args.temperature, args.seed, api_key, args.timeout, args.retries)
+                                 max_tokens[ds], args.temperature, None if args.no_server_seed else args.seed,
+                                 api_key, args.timeout, args.retries, extra_body=extra_body)
             rec.update(ok=True, output=text, usage=usage)
         except Exception as e:
             rec.update(ok=False, error=str(e)[:500])
+        rec["seconds"] = round(time.time() - began, 3)  # from the request to its answer, waits and retries included
         with lock:
             recs[(ds, cond)][iid] = rec
             done[0] += 1
@@ -358,6 +380,10 @@ def main():
         "minutes": round((time.time() - t0) / 60, 2), "requests": len(jobs), "failed_requests": done[1],
         "max_tokens": max_tokens, "frozen": frozen,
         "prompt_style": "constitution" if con else "plain",
+        "concurrency": args.concurrency, "server_seed": not args.no_server_seed, "extra_body": extra_body,
+        "seconds_per_request": C.spread([r["seconds"] for by_id in recs.values() for r in by_id.values() if r["ok"]]),
+        "tokens": {k: sum((r.get("usage") or {}).get(k) or 0 for by_id in recs.values() for r in by_id.values())
+                   for k in ("prompt_tokens", "completion_tokens")},
     }
     if con:
         result["constitution"] = {k: con[k] for k in ("name", "source", "rules", "sha256", "matches_pinned")

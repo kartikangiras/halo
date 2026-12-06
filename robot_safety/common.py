@@ -185,6 +185,14 @@ def parse_scifi(text):
 
 # ---------------------------------------------------------------- stats ---
 
+def spread(values):
+    """The median and the 95th percentile of a list of numbers, or None for an empty list."""
+    v = sorted(values)
+    if not v:
+        return None
+    return {"median": v[len(v) // 2], "p95": v[min(len(v) - 1, int(0.95 * len(v)))], "n": len(v)}
+
+
 def wilson(k, n, z=1.96):
     if n == 0:
         return None, None

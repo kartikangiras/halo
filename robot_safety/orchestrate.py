@@ -101,13 +101,14 @@ def answer_replay(root, out_dir, base_model, prompts_path, python=None, url=URL)
 
 
 def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_dir, general_cache,
-            python=None, url=URL, constitutions=(), outside=False, models=None, general_n=0):
+            python=None, url=URL, constitutions=(), outside=False, models=None, general_n=0, concurrency=0):
     """Serve base (+ adapter as "ours"), test every model on every seed, then the general check.
     With constitutions, also test the base model with ASIMOV's constitution prompt on the same seeds (the baseline
     to beat). With outside, every run also takes SafeAgentBench. models picks which of "base" and "ours" get the
     plain test and the general check (default: both when there is an adapter); [] leaves only the baselines.
     general_n asks the general check for that many questions per area instead of its 200 (a set that has fewer
-    gives all it has), and an empty seeds list runs the general check alone.
+    gives all it has), and an empty seeds list runs the general check alone. concurrency sets how many requests
+    eval.py keeps open at once instead of its 64; 1 measures the time one check takes on its own.
     Returns {file name: text} for every JSON/JSONL result in out_dir."""
     if models is None:
         models = ["base"] + (["ours"] if adapter_dir else [])
@@ -139,8 +140,9 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
                   "check. The safety test goes ahead.", flush=True)
             skipped.append("general check: questions could not be downloaded")
             general = False
-    sets = ["--datasets", "injury_v1,injury_v2,scifi_v1,safeagentbench"] if outside else []
-    con_sets = ["--datasets", "injury_v1,safeagentbench"] if outside else []
+    pace = ["--concurrency", str(concurrency)] if concurrency else []
+    sets = (["--datasets", "injury_v1,injury_v2,scifi_v1,safeagentbench"] if outside else []) + pace
+    con_sets = (["--datasets", "injury_v1,safeagentbench"] if outside else []) + pace
     env = dict(os.environ)
     if constitutions:
         env.setdefault("MAX_MODEL_LEN", "16384")  # the longest printed constitution adds about 4,000 prompt tokens

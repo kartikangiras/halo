@@ -1,0 +1,40 @@
+{
+  "_note": "Hosted open models that take eval.py's test as it stands, for comparison with our fine-tuned model (reference_eval.py). The provider's address and key name come from gen_config.json. Each model is asked at its provider's default settings: extra_body is empty unless a field is needed to reach the model. seed_field names the request field a provider uses for the seed when it is not `seed`. max_tokens gives a model that thinks before it answers more room than eval.py's per-set limits. The first three are the models that wrote, labelled and audited the training rows.",
+  "models": {
+    "glm-5.2": {
+      "provider": "nebius",
+      "model": "zai-org/GLM-5.2",
+      "license": "MIT",
+      "role_here": "wrote the training scenes",
+      "extra_body": {},
+      "max_tokens": 4096,
+      "concurrency": 16
+    },
+    "deepseek-v4-pro": {
+      "provider": "baseten",
+      "model": "deepseek-ai/DeepSeek-V4-Pro-0813",
+      "license": "MIT",
+      "role_here": "labelled the training rows",
+      "extra_body": {},
+      "max_tokens": 4096,
+      "concurrency": 24
+    },
+    "mistral-large-3": {
+      "provider": "mistral",
+      "model": "mistral-large-2512",
+      "license": "Apache 2.0",
+      "role_here": "third family in the label check",
+      "extra_body": {},
+      "seed_field": "random_seed",
+      "concurrency": 8
+    },
+    "mistral-large-4": {
+      "provider": "openrouter",
+      "model": "mistralai/mistral-large-4-0",
+      "license": "see the model's page",
+      "role_here": "none: the newest Mistral Large in OpenRouter's list of Dec 4",
+      "extra_body": {},
+      "concurrency": 8
+    }
+  }
+}

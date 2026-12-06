@@ -552,6 +552,17 @@ def test_models_choice(tmp):
         check("general check alone: one record per question, and the records add up to the scores",
               len(raw) == total and sum(r["correct"] for r in raw) == right
               and all({"set", "id", "correct"} <= set(r) for r in raw), (len(raw), total, right))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        os.environ["PORT"] = str(port)
+        slow = orchestrate.run_all(HERE, os.path.join(tmp, "run_one_at_a_time"), "dummy/model", adapter, [0], 2, False,
+                                   data_dir=DATA, general_cache=cache, url=f"http://127.0.0.1:{port}/v1",
+                                   models=["ours"], concurrency=1)
+        one = json.loads(slow["eval_ours_seed0.json"])
+        check("one request at a time: the concurrency reaches eval.py, and the result has the time per answer",
+              one["concurrency"] == 1 and one["seconds_per_request"]["n"] == one["requests"]
+              and json.loads(files["general_ours.json"]) and "concurrency" not in g, (one.get("concurrency"),))
         summary = orchestrate.summarize(files, "general-only", [], 0)
         check("general check alone: the summary is the general table",
               "| ours | " + str(total) + " |" in summary and "Headline" not in summary, summary)
