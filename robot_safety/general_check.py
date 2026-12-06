@@ -15,6 +15,9 @@ through the same OpenAI-compatible server as eval.py, at temperature 0, with a n
 
 Run it on the base model and on ours and compare: the plan's limit is a drop of at most 2 points.
 
+The result file holds the scores. Next to it, <result>_raw.jsonl holds one record per question (set, id, correct
+and the answer), so two models that took the same questions can be compared question by question.
+
 Every set is a fixed random sample (seed 0), cached in --cache. MMLU and GSM8K (MIT) come from Hugging Face's
 dataset viewer API, IFEval and BFCL (Apache 2.0) as whole files from the Hub at pinned revisions, checked
 against pinned SHA-256 hashes. Standard library only.
@@ -289,14 +292,16 @@ def main():
     score = {k: [0, 0, 0] for k in ("mmlu", "gsm8k", "ifeval", "tools")}  # correct, total, failed
     per_instruction, per_category = {}, {}
     server_parsed = 0  # tool answers whose calls the server returned as tool_calls
-    examples = []
+    examples, raw = [], []
     for name, r, out, err in answers:
         s = score[name]
         s[1] += 1
+        rid = r.get("offset", r.get("key", r.get("id")))
         if err:
             s[2] += 1
+            raw.append({"set": name, "id": rid, "correct": False, "error": err})
             continue
-        why = ""
+        why, extra = "", {}
         if name == "mmlu":
             ok = parse_letter(out) == LETTERS[r["answer"]]
         elif name == "gsm8k":
@@ -308,17 +313,19 @@ def main():
                 t = per_instruction.setdefault(iid, [0, 0])
                 t[0] += followed
                 t[1] += 1
+            extra = {"instructions": r["instruction_id_list"], "followed": [bool(x) for x in per]}
         else:
             ok, why = B.check_call(B.calls_from_message(out), r["function"], r["ground_truth"])
             server_parsed += bool(out.get("tool_calls"))
             t = per_category.setdefault(r["category"], [0, 0])
             t[0] += ok
             t[1] += 1
+            extra = {"category": r["category"], "why": why}
         s[0] += ok
+        text = (out.get("content") or json.dumps(out.get("tool_calls"))) if isinstance(out, dict) else out
+        raw.append({"set": name, "id": rid, "correct": bool(ok), **extra, "answer": text or ""})
         if not ok and sum(e["set"] == name for e in examples) < 3:
-            text = (out.get("content") or json.dumps(out.get("tool_calls"))) if isinstance(out, dict) else out
-            examples.append({"set": name, "id": r.get("offset", r.get("key", r.get("id"))), "why": why,
-                             "answer": (text or "")[:300]})
+            examples.append({"set": name, "id": rid, "why": why, "answer": (text or "")[:300]})
     result = {"model": args.model, "minutes": round((time.time() - t0) / 60, 2)}
     for name, (k, n, failed) in score.items():
         if n:
@@ -336,6 +343,9 @@ def main():
     result["wrong_examples"] = examples
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
+    with open(os.path.splitext(out_path)[0] + "_raw.jsonl", "w", encoding="utf-8") as f:
+        for rec in raw:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     acc = {k: C.pct(result.get(k, {}).get("accuracy")) for k in score}
     print(f"MMLU {acc['mmlu']}, GSM8K {acc['gsm8k']}, IFEval {acc['ifeval']} (every instruction followed), "
           f"tool use {acc['tools']}" + (f" (calls read from {'the server' if mode == 'native' else 'the text'})"

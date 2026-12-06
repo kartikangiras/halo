@@ -1,0 +1,67 @@
+# SFT ablation: the main recipe without the pressure messages. One GPU.
+# The settings and the replay rows are those of ministral3-14b-robot-safety-replay-lora.yaml. The safety rows come
+# from a folder that ablate.py writes: every row of the dataset, with the training-only pressure message taken out
+# of the 5,291 training rows that carry one.
+# Write the folder, then launch in the Halo image:
+#   python robot_safety/ablate.py --name no_pressure --hub kartikangiras/robot-safety-sft \
+#     --save /mnt/halo/ablations/no_pressure
+#   python scripts/training/sft.py robot_safety/configs/ministral3-14b-robot-safety-no-pressure-lora.yaml
+# On Modal, one command does both: modal run --detach robot_safety/modal_train.py --ablation no_pressure
+
+# --- Model ---
+model_name_or_path: mistralai/Ministral-3-14B-Instruct-2512-BF16
+use_liger_kernel: false               # Liger has no applier for this class; on, the run only warns
+
+# --- Dataset ---
+# The ablation folder has its own train and test splits (no test_size). The replay rows are the main recipe's.
+dataset:
+- "/mnt/halo/ablations/no_pressure"         # written by ablate.py from kartikangiras/robot-safety-sft
+- "kartikangiras/robot-safety-sft:replay"   # the replay configuration
+conversation_field: messages
+tools_field: tools                    # a replay row with functions carries them here, as JSON text
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.05
+# The language model's projections only: the Pixtral tower and the projector stay as shipped.
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+per_device_train_batch_size: 16
+per_device_eval_batch_size: 16
+gradient_accumulation_steps: 2        # 32 rows a step, about 456 steps an epoch
+num_train_epochs: 2.0
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 0.03                    # below 1 is a share of the run: 3%. Halo has no warmup_ratio
+
+# --- Sequence length ---
+max_length: 2048                      # above every safety row; a replay row that is longer is left out
+packing: false
+
+# --- Output ---
+output_dir: checkpoints/sft-ministral3-14b-robot-safety-no-pressure-lora
+eval_strategy: steps
+eval_steps: 50
+save_strategy: epoch
+save_total_limit: 2
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 5
+logging_first_step: true
+enable_efficiency_metrics: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 4
+
+# --- Chat template ---
+# [/INST] immediately precedes the assistant content, so it is the completions marker; the span ends at </s>.
+# Every row carries a system prompt, so the hub template adds its dated default prompt to none of them.
+assistant_message_template: "[/INST]"

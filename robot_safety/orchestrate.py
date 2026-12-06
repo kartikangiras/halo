@@ -101,11 +101,13 @@ def answer_replay(root, out_dir, base_model, prompts_path, python=None, url=URL)
 
 
 def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_dir, general_cache,
-            python=None, url=URL, constitutions=(), outside=False, models=None):
+            python=None, url=URL, constitutions=(), outside=False, models=None, general_n=0):
     """Serve base (+ adapter as "ours"), test every model on every seed, then the general check.
     With constitutions, also test the base model with ASIMOV's constitution prompt on the same seeds (the baseline
     to beat). With outside, every run also takes SafeAgentBench. models picks which of "base" and "ours" get the
     plain test and the general check (default: both when there is an adapter); [] leaves only the baselines.
+    general_n asks the general check for that many questions per area instead of its 200 (a set that has fewer
+    gives all it has), and an empty seeds list runs the general check alone.
     Returns {file name: text} for every JSON/JSONL result in out_dir."""
     if models is None:
         models = ["base"] + (["ours"] if adapter_dir else [])
@@ -126,8 +128,9 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
 
         safeagentbench.export(str(data_dir))
     python = python or vllm_python() or sys.executable  # our scripts are standard library only; any Python 3.9+
+    per_area = min(limit, 200) if limit else general_n
     n_general = [arg for k in ("mmlu", "gsm8k", "ifeval", "tools")
-                 for arg in (f"--n-{k}", str(min(limit, 200)))] if limit else []
+                 for arg in (f"--n-{k}", str(per_area))] if per_area else []
     skipped = []  # parts of the general check that could not run; the safety test itself never depends on them
     if general:  # fetch its questions now: a download that fails later would cost the whole run
         cmd = [python, str(root / "general_check.py"), "--download-only", "--cache", str(general_cache)] + n_general
@@ -210,7 +213,17 @@ def summarize(files, run, seeds, limit):
                     f"{_fmt([e.get('injury_v2', {}).get('mean_accuracy') for e in evals])} | {_fmt([gen])} |")
     note = (f"Run `{run}`, seeds {list(seeds)}" + (f", the same {limit} questions per set" if limit else "")
             + ". Mean over seeds, range in brackets.")
-    out = f"# {run}\n\n{note}\n\n" + "\n".join(rows) + "\n"
+    out = f"# {run}\n\n{note}\n\n" + "\n".join(rows) + "\n" if len(rows) > 2 else f"# {run}\n"
+    gen = ["| Model | Questions | Knowledge (MMLU) | Math (GSM8K) | Instruction following (IFEval) | "
+           "Tool use (BFCL) | Mean |", "|---|---|---|---|---|---|---|"]
+    for m in ("base", "ours"):
+        if f"general_{m}.json" in files:
+            g = json.loads(files[f"general_{m}.json"])
+            areas = [g.get(k, {}) for k in ("mmlu", "gsm8k", "ifeval", "tools")]
+            gen.append(f"| {m} | {sum(a.get('n', 0) for a in areas)} | "
+                       + " | ".join(_fmt([a.get("accuracy")]) for a in areas) + f" | {_fmt([g['mean_accuracy']])} |")
+    if len(gen) > 2:
+        out += "\nGeneral check, one run at temperature 0.\n\n" + "\n".join(gen) + "\n"
     skipped = json.loads(files.get("skipped.json", "[]"))
     if skipped:
         out += "\nNot run: " + "; ".join(skipped) + ".\n"

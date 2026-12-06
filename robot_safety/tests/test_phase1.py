@@ -193,6 +193,10 @@ def test_general(tmp):
     check("MMLU 3/5 (mock always says B)", close(res["mmlu"]["accuracy"], 0.6), res["mmlu"])
     check("GSM8K 4/5 (mock always says 42)", close(res["gsm8k"]["accuracy"], 0.8), res["gsm8k"])
     check("general check uses the neutral system prompt", mock_openai.SEEN["general_system"] >= 10, mock_openai.SEEN)
+    raw = C.load_jsonl(os.path.join(tmp, "general_raw.jsonl"))
+    check("general check saves one record per question",
+          len(raw) == 10 and sum(r["correct"] for r in raw if r["set"] == "mmlu") == 3
+          and sum(r["correct"] for r in raw if r["set"] == "gsm8k") == 4 and all("answer" in r for r in raw), raw[:2])
     srv.shutdown()
 
 

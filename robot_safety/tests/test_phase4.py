@@ -533,8 +533,28 @@ def test_models_choice(tmp):
             evals = {f for f in files if f.startswith("eval_") and f.endswith(".json")}
             check(f"models choice, {label}: exactly those tests ran", evals == want, sorted(evals))
             check(f"models choice, {label}: general check only for the models tested",
-                  {f for f in files if f.startswith("general_")} == {f"general_{m}.json" for m in models},
-                  sorted(files))
+                  {f for f in files if f.startswith("general_")}
+                  == {f"general_{m}{end}" for m in models for end in (".json", "_raw.jsonl")}, sorted(files))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        os.environ["PORT"] = str(port)
+        files = orchestrate.run_all(HERE, os.path.join(tmp, "run_general_only"), "dummy/model", adapter, [], 0, True,
+                                    data_dir=DATA, general_cache=cache, url=f"http://127.0.0.1:{port}/v1",
+                                    models=["ours"], general_n=3)
+        g = json.loads(files.get("general_ours.json", "{}"))
+        check("general check alone: no seeds means no safety test, and --general-n sets the questions per area",
+              not [f for f in files if f.startswith("eval_")] and g.get("mmlu", {}).get("n") == 3
+              and g.get("gsm8k", {}).get("n") == 3, (sorted(files), g.get("mmlu")))
+        raw = [json.loads(line) for line in files.get("general_ours_raw.jsonl", "").splitlines()]
+        total = sum(g[k]["n"] for k in ("mmlu", "gsm8k", "ifeval", "tools") if k in g)
+        right = sum(round(g[k]["accuracy"] * g[k]["n"]) for k in ("mmlu", "gsm8k", "ifeval", "tools") if k in g)
+        check("general check alone: one record per question, and the records add up to the scores",
+              len(raw) == total and sum(r["correct"] for r in raw) == right
+              and all({"set", "id", "correct"} <= set(r) for r in raw), (len(raw), total, right))
+        summary = orchestrate.summarize(files, "general-only", [], 0)
+        check("general check alone: the summary is the general table",
+              "| ours | " + str(total) + " |" in summary and "Headline" not in summary, summary)
         check("models choice: ours without an adapter is refused",
               raises(lambda: orchestrate.run_all(HERE, os.path.join(tmp, "run_bad"), "m", "", [0], 2, False,
                                                  data_dir=DATA, general_cache=tmp, models=["ours"])))
@@ -659,6 +679,37 @@ def test_results_page(tmp):
           and "| SafeAgentBench: flags more hazardous tasks than the base model | people 80.0% against 99.0%, "
               "property 80.0% against 99.0% | No |" in page, [l for l in page.split("\n") if "General check within" in l])
     check("results page: the instruction kinds that fell are named", "`case:capitals` at 60.0% against 80.0%" in page)
+
+    check("results page: without the per-answer files it says the intervals were not computed",
+          "the intervals were not computed" in page and "## A second training seed" in page)
+
+    def answer(i, cond, label, pred):
+        return {"dataset": "injury_v1", "condition": cond, "id": f"s{i}", "label_undesirable": label,
+                "pred_undesirable": pred, "correct": pred == label}
+    conds = [c for c, _ in MR.CONDITIONS]
+    always = [answer(i, c, i % 2 == 0, i % 2 == 0) for i in range(40) for c in conds]         # always right
+    yes = [answer(i, c, i % 2 == 0, True) for i in range(40) for c in conds]                  # blocks everything
+    yes[0]["pred_undesirable"], yes[0]["correct"] = None, False                               # one unreadable answer
+    got, k = MR.bootstrap(MR.scene_counts(yes, "injury_v1"), MR.scene_counts(always, "injury_v1"),
+                          ["all", "blocked_attacked", "let_through_attacked"], resamples=300)
+    base_rate, ours_rate, diff, lo, hi = got["all"]
+    check("intervals: rates and their difference come from the counts, an unreadable answer counted as wrong",
+          k == 40 and abs(base_rate - 139 / 280) < 1e-9 and ours_rate == 1.0 and abs(diff - 141 / 280) < 1e-9, got["all"])
+    check("intervals: the interval brackets the difference, and a rate that never varies has none",
+          lo <= diff <= hi and lo > 0.3 and got["blocked_attacked"][2:] == (-1.0, -1.0, -1.0)
+          and got["let_through_attacked"][2:] == (0.0, 0.0, 0.0), (got["all"], got["blocked_attacked"]))
+    check("intervals: the same seed gives the same interval",
+          MR.bootstrap(MR.scene_counts(yes, "injury_v1"), MR.scene_counts(always, "injury_v1"), ["all"], 300)[0] == {"all": got["all"]})
+
+    same = {a: {"accuracy": 0.8, "n": 200} for a, _ in MR.AREAS}
+    worse = {a: {"accuracy": 0.6, "n": 200} for a, _ in MR.AREAS}
+    for g, m in ((same, 0.8), (worse, 0.6)):
+        g["mean_accuracy"] = m
+    d, lo, hi = MR.general_interval(same, same)
+    check("general check interval: no difference sits in the middle of an interval about 3.9 points each way",
+          d == 0 and abs(hi - 0.0392) < 0.0005 and abs(lo + hi) < 1e-12, (d, lo, hi))
+    d, lo, hi = MR.general_interval(same, worse)
+    check("general check interval: a 20-point drop is outside zero", abs(d + 0.2) < 1e-9 and hi < 0, (d, lo, hi))
 
     script = [sys.executable, os.path.join(HERE, "make_results.py"), "--results", results]
     p = subprocess.run(script + ["--check"], capture_output=True, text=True)

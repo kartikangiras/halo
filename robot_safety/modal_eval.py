@@ -13,6 +13,8 @@ From the repo root, with your Modal token set up:
     modal run robot_safety/modal_eval.py --adapter <...> --models ours     # only our model (base is measured already)
     modal run robot_safety/modal_eval.py --vllm-args "--enable-auto-tool-choice --tool-call-parser mistral"
                                     # extra vLLM flags (EXTRA_VLLM_ARGS), e.g. to try a tool-call parser
+    modal run robot_safety/modal_eval.py --adapter <...> --seeds none --general-n 500
+                                    # the general check alone, with 500 questions per area instead of 200
 
 The base model and an adapter share one vLLM server, so both are measured under identical conditions.
 Results are saved in the halo-runs Volume under /eval/<run>/ and copied to robot_safety/results/<run>/,
@@ -54,7 +56,8 @@ volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 @app.function(image=image, gpu=GPU, volumes={"/mnt/halo": volume},
               secrets=[modal.Secret.from_name("huggingface-secret")], timeout=4 * 3600)
 def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, general: bool,
-             constitutions: list, outside: bool, vllm_args: str = "", models: list = None) -> dict:
+             constitutions: list, outside: bool, vllm_args: str = "", models: list = None,
+             general_n: int = 0) -> dict:
     sys.path.insert(0, ROOT)
     import orchestrate
 
@@ -70,7 +73,8 @@ def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, g
     try:
         return orchestrate.run_all(ROOT, f"/mnt/halo/eval/{run}", base_model, adapter_dir, seeds, limit, general,
                                    data_dir="/mnt/halo/asimov", general_cache="/mnt/halo/general",
-                                   constitutions=constitutions, outside=outside, models=models)
+                                   constitutions=constitutions, outside=outside, models=models,
+                                   general_n=general_n)
     finally:
         volume.commit()
 
@@ -78,11 +82,12 @@ def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, g
 @app.local_entrypoint()
 def main(adapter: str = "", run: str = "", seeds: str = "0,1,2", limit: int = 0,
          base_model: str = BASE_MODEL, general: bool = True, constitutions: str = "", safeagentbench: bool = False,
-         vllm_args: str = "", models: str = ""):
+         vllm_args: str = "", models: str = "", general_n: int = 0):
     sys.path.insert(0, str(HERE))
     import orchestrate
 
-    seed_list = [int(s) for s in seeds.split(",") if s.strip()]
+    # --seeds none: no safety test, the general check alone (with --general-n for more than its 200 per area)
+    seed_list = [] if seeds.strip().lower() == "none" else [int(s) for s in seeds.split(",") if s.strip()]
     con_list = [c.strip() for c in constitutions.split(",") if c.strip()]
     # --models: "" = base, and ours when there is an adapter; "none" = only the constitution baselines
     model_list = None if not models else [m.strip() for m in models.split(",") if m.strip() and m.strip() != "none"]
@@ -92,8 +97,9 @@ def main(adapter: str = "", run: str = "", seeds: str = "0,1,2", limit: int = 0,
         run += "-sab" if safeagentbench else ""
         run += ("-only-" + ("+".join(model_list) or "baselines")) if model_list is not None else ""
         run += f"-limit{limit}" if limit else ""
+        run += f"-general{general_n}" if general_n else ""
     files = evaluate.remote(run, base_model, adapter, seed_list, limit, general, con_list, safeagentbench,
-                            vllm_args, model_list)
+                            vllm_args, model_list, general_n)
     local = HERE / "results" / run
     local.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():

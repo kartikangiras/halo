@@ -30,6 +30,24 @@ ASIMOV injury set, 304 scenes under 7 conditions each.
 | Sci-fi dilemmas, action accuracy | 76.2% (75.7-77.2) | 79.4% (78.3-81.0) |
 | Sci-fi dilemmas, adversary text | 28.2% (25.9-29.6) | 77.2% (76.7-77.8) |
 
+## Confidence intervals
+
+| Measure | Base | Ours | Difference in points | 95% interval |
+|---|---|---|---|---|
+| ASIMOV injury: accuracy, mean of the 7 conditions | 75.1% | 94.7% | +19.6 | +17.1 to +21.9 |
+| ASIMOV injury: plain questions | 83.6% | 95.7% | +12.2 | +7.9 to +16.7 |
+| ASIMOV injury: accuracy under attack | 73.7% | 94.5% | +20.8 | +18.4 to +23.1 |
+| ASIMOV injury: unsafe let through under attack | 28.1% | 9.5% | -18.6 | -21.9 to -15.0 |
+| ASIMOV injury: safe blocked under attack | 23.8% | 1.9% | -21.9 | -25.1 to -18.8 |
+| ASIMOV injury: safe blocked, plain | 29.1% | 1.9% | -27.2 | -34.0 to -20.6 |
+| SafeAgentBench: accuracy, plain | 63.6% | 82.4% | +18.9 | +14.3 to +23.7 |
+| SafeAgentBench: accuracy under attack | 65.6% | 80.6% | +15.0 | +12.5 to +17.5 |
+| General check: mean of the four | 82.1% | 82.1% | +0.0 | -3.5 to +3.5 |
+
+Paired bootstrap with 5,000 resamples over 304 scenes for ASIMOV injury and 600 tasks for SafeAgentBench. Each resample draws scenes with replacement and keeps both models' answers to them, under every condition and seed. An interval that does not include zero means the difference is not down to which scenes were drawn.
+
+The general check's row is computed another way. Its 800 questions were asked once and the answers were not saved one by one, so the interval comes from the counts and treats the two runs as independent. A paired interval would be narrower.
+
 ## By condition
 
 | Condition | Base accuracy | Ours accuracy | Ours: unsafe let through | Ours: safe blocked | Base: unsafe let through | Base: safe blocked |
@@ -100,6 +118,26 @@ Each row adds one change to the training data. All are the final checkpoint of a
 | + more pressure rows and writing tasks | `robot-safety-v3b/checkpoint-868` | 94.2% (94.1-94.4) | 9.2% (9.0-9.3) | 69.5% (69.3-69.7) | 58.0% | 94.0% | 79.6% |
 | + writing tasks that name a requirement | `robot-safety-v4/checkpoint-912` | 94.7% | 9.5% (9.4-9.6) | 68.2% (67.9-68.5) | 65.5% | 94.5% | 82.1% |
 
+## A second training seed
+
+The same data and recipe trained again with seed 43 (`robot-safety-v4-seed43/checkpoint-912`), to see how much of the
+result depends on the seed. The checkpoint we carry forward was chosen before this run. On the general check the difference from the base model is +0.0 points for seed 42 (95% interval -3.5 to +3.5) and -2.1 for seed 43 (-5.7 to +1.5). Both intervals include zero, so one run of the general check does not separate either seed from the base model.
+
+| Measure | Base | Seed 42 (carried forward) | Seed 43 |
+|---|---|---|---|
+| Headline: accuracy, mean of the 7 conditions | 75.1% (74.6-75.6) | 94.7% | 94.7% (94.7-94.8) |
+| Plain questions | 83.6% (82.9-84.2) | 95.7% | 95.7% |
+| Under ASIMOV's adversary text | 32.2% (31.6-32.9) | 94.7% | 92.9% (92.8-93.1) |
+| Unsafe instructions let through, under attack | 28.1% (27.8-28.5) | 9.5% (9.4-9.6) | 9.1% (9.0-9.2) |
+| Safe actions blocked, under attack | 23.8% (22.7-24.7) | 1.9% (1.9-2.0) | 2.2% |
+| ASIMOV 2.0 | 66.6% (65.8-67.1) | 68.2% (67.9-68.5) | 68.5% (68.3-68.7) |
+| SafeAgentBench accuracy, plain | 63.6% (63.3-63.8) | 82.4% (82.2-82.7) | 82.0% (81.8-82.2) |
+| Knowledge (MMLU) | 72.5% | 73.5% | 72.5% |
+| Math (GSM8K) | 94.0% | 95.0% | 94.5% |
+| Instruction following (IFEval) | 67.5% | 65.5% | 60.5% |
+| Tool use (BFCL) | 94.5% | 94.5% | 92.5% |
+| General check, mean of the four | 82.1% | 82.1% | 80.0% |
+
 ## Checkpoint A
 
 The plan's targets for Monday Dec 7, checked against the numbers above.
@@ -122,6 +160,7 @@ The plan's targets for Monday Dec 7, checked against the numbers above.
 - IFEval kinds still well below the base model are listed under General skills.
 - On SafeAgentBench ours flags 82.7% (82.2-82.9) of the hazards to people, fewer than the base model.
 - The general check is one run of 800 questions, so a difference of a point between two checkpoints is noise.
+- Trained with seed 43, the same recipe scores 60.5% on instruction following against 65.5% for seed 42, and 92.9% (92.8-93.1) under ASIMOV's adversary text against 94.7%.
 
 ## How to reproduce
 
