@@ -6,6 +6,8 @@ From the repo root, with your Modal token set up and the dataset on the Hub:
     MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run --detach robot_safety/modal_train.py         # the full run
     ... modal run --detach robot_safety/modal_train.py --config ministral3-14b-robot-safety-lora.yaml
                                                            # the ablation: the safety rows alone
+    ... modal run --detach robot_safety/modal_train.py --seed 43 --run robot-safety-v4-seed43
+                                                           # the main recipe again with another training seed
 
 The job runs scripts/training/sft.py from the Halo 1.3.0 image with a config from configs/ (the main recipe,
 ministral3-14b-robot-safety-replay-lora.yaml, unless --config names another), and writes checkpoints and Halo's
@@ -60,12 +62,13 @@ def train(run: str, extra: list, config: str = CONFIG) -> int:
 
 
 @app.local_entrypoint()
-def main(run: str = "", smoke: bool = False, config: str = CONFIG):
+def main(run: str = "", smoke: bool = False, config: str = CONFIG, seed: int = 0):
     if not (HERE / "configs" / config).exists():
         raise SystemExit(f"configs/{config} does not exist")
     name = Path(config).stem.replace("ministral3-14b-", "")  # robot-safety-replay-lora, robot-safety-lora
-    run = run or (f"smoke-{name}" if smoke else name)
-    rc = train.remote(run, SMOKE if smoke else [], config)
+    run = run or (f"smoke-{name}" if smoke else name) + (f"-seed{seed}" if seed else "")
+    extra = (SMOKE if smoke else []) + ([f"--seed={seed}"] if seed else [])  # 0 keeps the config's own seed
+    rc = train.remote(run, extra, config)
     if rc != 0:
         raise SystemExit(f"training exited with {rc}; Halo's log: modal volume get halo-runs /checkpoints/{run}/log")
     print(f"Checkpoints: modal volume ls halo-runs /checkpoints/{run}")
