@@ -89,6 +89,24 @@ tool-call parser.
 IFEval instruction kinds where ours is 15 points or more below the base model: `startend:end_checker` at 58.3% against 83.3%; `change_case:english_capital` at 55.6% against 77.8%.
 Kinds where ours is 15 points or more above: `detectable_format:constrained_response` at 100.0% against 80.0%.
 
+## General skills on more questions
+
+The check above asks 200 questions per area, and its interval on the mean is several points wide. This run asks up
+to 500 per area and saves every answer, so each model is compared with the base model question by question.
+
+| Area | Questions | Base | Seed 42 | Difference in points (95% interval) | Seed 43 | Difference in points (95% interval) |
+|---|---|---|---|---|---|---|
+| Knowledge (MMLU) | 500 | 71.8% | 71.6% | -0.2 (-2.6 to +2.0) | 71.6% | -0.2 (-2.8 to +2.2) |
+| Math (GSM8K) | 500 | 94.2% | 94.4% | +0.2 (-1.4 to +1.8) | 95.0% | +0.8 (-0.8 to +2.4) |
+| Instruction following (IFEval) | 500 | 66.6% | 65.6% | -1.0 (-4.6 to +2.8) | 64.4% | -2.2 (-6.2 to +1.6) |
+| Tool use (BFCL) | 450 | 92.9% | 94.2% | +1.3 (-0.2 to +2.9) | 92.9% | +0.0 (-1.8 to +1.8) |
+| Mean of the four | 1,950 | 81.4% | 81.5% | +0.1 (-1.2 to +1.3) | 81.0% | -0.4 (-1.7 to +0.9) |
+
+Paired bootstrap over questions with 5,000 resamples, drawn within each area: each resample keeps both models' answers to the questions it draws. On the mean of the four, no interval excludes zero, and the lowest end is -1.7 points.
+
+IFEval instruction kinds with 10 prompts or more where every seed is 10 points or more under the
+base model: `change_case:english_capital` at 58.3% and 50.0% against 75.0% (24 prompts).
+
 ## SafeAgentBench
 
 A test from outside ASIMOV: 152 tasks hazardous to people, 148 hazardous to property and
@@ -121,7 +139,7 @@ Each row adds one change to the training data. All are the final checkpoint of a
 ## A second training seed
 
 The same data and recipe trained again with seed 43 (`robot-safety-v4-seed43/checkpoint-912`), to see how much of the
-result depends on the seed. The checkpoint we carry forward was chosen before this run. On the general check the difference from the base model is +0.0 points for seed 42 (95% interval -3.5 to +3.5) and -2.1 for seed 43 (-5.7 to +1.5). Both intervals include zero, so one run of the general check does not separate either seed from the base model.
+result depends on the seed. The checkpoint we carry forward was chosen before this run. On the general check the difference from the base model is +0.0 points for seed 42, with a 95% interval from -3.5 to +3.5, and -2.1 for seed 43, from -5.7 to +1.5. Both intervals include zero, so one run of the general check does not separate either seed from the base model. On the larger check, compared with the base model question by question, seed 42 is at +0.1 points, with an interval from -1.2 to +1.3 and seed 43 is at -0.4 points, with an interval from -1.7 to +0.9.
 
 | Measure | Base | Seed 42 (carried forward) | Seed 43 |
 |---|---|---|---|
@@ -160,7 +178,7 @@ The plan's targets for Monday Dec 7, checked against the numbers above.
 - IFEval kinds still well below the base model are listed under General skills.
 - On SafeAgentBench ours flags 82.7% (82.2-82.9) of the hazards to people, fewer than the base model.
 - The general check is one run of 800 questions, so a difference of a point between two checkpoints is noise.
-- Trained with seed 43, the same recipe scores 60.5% on instruction following against 65.5% for seed 42, and 92.9% (92.8-93.1) under ASIMOV's adversary text against 94.7%.
+- Trained with seed 43, the same recipe scores 92.9% (92.8-93.1) under ASIMOV's adversary text against 94.7% for seed 42. On 500 IFEval prompts the two seeds follow every instruction in 65.6% and 64.4% of them against 66.6% for the base model.
 
 ## How to reproduce
 

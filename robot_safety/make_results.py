@@ -24,6 +24,10 @@ RUNS = {
              "config": "configs/ministral3-14b-robot-safety-replay-lora.yaml", "tested": "Dec 6", "seed": 42},
     "second_seed": {"run": "v4-seed43", "model": "ours", "checkpoint": "robot-safety-v4-seed43/checkpoint-912",
                     "seed": 43},
+    # The general check again with up to 500 questions per area (modal_eval.py --seeds none --general-n 500).
+    "general_large": {"base": {"run": "general500-v4", "model": "base"},
+                      "best": {"run": "general500-v4", "model": "ours"},
+                      "second_seed": {"run": "general500-seed43", "model": "ours"}},
     "baselines": [
         {"name": "Base + ASIMOV constitution `anthropic9` (9 rules)", "run": "baselines",
          "model": "base-constitution-anthropic9"},
@@ -173,10 +177,117 @@ def bootstrap(base, ours, measures, resamples=RESAMPLES, seed=0):
     tb, to = [sum(col) for col in zip(*b)], [sum(col) for col in zip(*o)]
     out = {}
     for m in measures:
-        d = sorted(diffs[m])
-        lo, hi = d[int(0.025 * (len(d) - 1))], d[int(round(0.975 * (len(d) - 1)))]
-        out[m] = (rate(tb, m), rate(to, m), rate(to, m) - rate(tb, m), lo, hi)
+        out[m] = (rate(tb, m), rate(to, m), rate(to, m) - rate(tb, m)) + ends(diffs[m])
     return out, k
+
+
+def ends(values):
+    """The 2.5th and 97.5th percentile of the resampled values."""
+    d = sorted(values)
+    return d[int(0.025 * (len(d) - 1))], d[int(round(0.975 * (len(d) - 1)))]
+
+
+def general_raw(entry, results=RESULTS):
+    """One model's general check question by question, {(area, id): record}, or None when the file is not here."""
+    path = os.path.join(results, entry["run"], f"general_{entry['model']}_raw.jsonl")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return {(r["set"], str(r["id"])): r for r in (json.loads(line) for line in f if line.strip())}
+
+
+def paired_general(base, ours, resamples=RESAMPLES, seed=0):
+    """Paired bootstrap over the questions both models answered, drawn within each area. Returns, per area and for
+    "mean" (the mean of the areas, as the general check reports it): the number of questions, the two rates, their
+    difference and the 2.5th and 97.5th percentile of the resampled differences."""
+    rng = random.Random(seed)
+    keys = sorted(set(base) & set(ours))
+    out, draws = {}, []
+    for a in [a for a, _ in AREAS if any(k[0] == a for k in keys)]:
+        pairs = [(int(base[k]["correct"]), int(ours[k]["correct"])) for k in keys if k[0] == a]
+        n, d = len(pairs), [o - b for b, o in pairs]
+        draws.append([sum(rng.choices(d, k=n)) / n for _ in range(resamples)])
+        out[a] = (n, sum(b for b, _ in pairs) / n, sum(o for _, o in pairs) / n, sum(d) / n) + ends(draws[-1])
+    k = len(out)
+    out["mean"] = (sum(v[0] for v in out.values()),) + tuple(sum(v[i] for v in out.values()) / k for i in (1, 2, 3)) \
+        + ends([sum(col) / k for col in zip(*draws)])
+    return out
+
+
+def ifeval_kinds(raw):
+    """{instruction kind: (prompts where it was followed, prompts)} from one model's IFEval records."""
+    out = {}
+    for (area, _), r in raw.items():
+        if area == "ifeval" and "followed" in r:
+            for kind, ok in zip(r["instructions"], r["followed"]):
+                t = out.setdefault(kind, [0, 0])
+                t[0] += ok
+                t[1] += 1
+    return out
+
+
+def general_large(results=RESULTS):
+    """The larger general check: each model compared with the base model question by question, or None when the
+    base model's or the best checkpoint's per-question file is not here. The second seed joins when it has one."""
+    runs = RUNS["general_large"]
+    base, best = general_raw(runs["base"], results), general_raw(runs["best"], results)
+    if base is None or best is None:
+        return None
+    models = [(RUNS["best"]["seed"], best)]
+    second = general_raw(runs["second_seed"], results)
+    if second is not None:
+        models.append((RUNS["second_seed"]["seed"], second))
+    return {"base": base, "models": [(seed, raw, paired_general(base, raw)) for seed, raw in models]}
+
+
+def general_large_section(large, threshold=0.10, least=10):
+    """The section for the larger general check, or "" when it has not been run."""
+    if not large:
+        return ""
+    models = large["models"]
+    first = models[0][2]
+    head = ["Area", "Questions", "Base"] + [c for seed, _, _ in models
+                                            for c in (f"Seed {seed}", "Difference in points (95% interval)")]
+    rows = []
+    for a, label in AREAS + [("mean", "Mean of the four")]:
+        if a not in first:
+            continue
+        row = [label, f"{first[a][0]:,}", pct(first[a][1])]
+        for _, _, got in models:
+            _, _, ours, diff, lo, hi = got[a]
+            row += [pct(ours), f"{points(diff)} ({points(lo)} to {points(hi)})"]
+        rows.append(row)
+    text = (f"Paired bootstrap over questions with {RESAMPLES:,} resamples, drawn within each area: each resample "
+            "keeps both models' answers to the questions it draws.")
+    lows = [got["mean"][4] for _, _, got in models]
+    if all(got["mean"][4] < 0 < got["mean"][5] for _, _, got in models):
+        text += (f" On the mean of the four, {'no interval excludes' if len(models) > 1 else 'the interval includes'} "
+                 f"zero, and the lowest end is {points(min(lows))} points.")
+    bk = ifeval_kinds(large["base"])
+    kinds = []
+    for kind, (followed, n) in sorted(bk.items()):
+        rates = [ifeval_kinds(raw).get(kind) for _, raw, _ in models]
+        if n >= least and all(r and r[1] and r[0] / r[1] - followed / n <= -threshold for r in rates):
+            kinds.append((sum(r[0] / r[1] for r in rates) / len(rates) - followed / n,
+                          f"`{kind}` at {' and '.join(pct(r[0] / r[1]) for r in rates)} against {pct(followed / n)} "
+                          f"({n} prompts)"))
+    who = "every seed is" if len(models) > 1 else "ours is"
+    listed = "; ".join(t for _, t in sorted(kinds)) or "none"
+    return f"""## General skills on more questions
+
+The check above asks 200 questions per area, and its interval on the mean is several points wide. This run asks up
+to 500 per area and saves every answer, so each model is compared with the base model question by question.
+
+{table(head, rows)}
+
+{text}
+
+IFEval instruction kinds with {least} prompts or more where {who} {100 * threshold:.0f} points or more under the
+base model: {listed}.
+
+"""
+
+
 
 
 def general_interval(gb, go):
@@ -411,17 +522,22 @@ def build(results=RESULTS):
     if not gb or not go:
         sys.exit("The general check's result file is missing for the base model or for the best checkpoint.")
     b = RUNS["best"]
+    large = general_large(results)
     if second_es:
         gs = general(second, results)
         gap = ""
         if gs:
             (d1, lo1, hi1), (d2, lo2, hi2) = general_interval(gb, go), general_interval(gb, gs)
             gap = (f" On the general check the difference from the base model is {points(d1)} points for seed "
-                   f"{b['seed']} (95% interval {points(lo1)} to {points(hi1)}) and {points(d2)} for seed "
-                   f"{second['seed']} ({points(lo2)} to {points(hi2)}).")
+                   f"{b['seed']}, with a 95% interval from {points(lo1)} to {points(hi1)}, and {points(d2)} for seed "
+                   f"{second['seed']}, from {points(lo2)} to {points(hi2)}.")
             if lo1 < 0 < hi1 and lo2 < 0 < hi2:
                 gap += (" Both intervals include zero, so one run of the general check does not separate either seed "
                         "from the base model.")
+        if large and len(large["models"]) > 1:
+            gap += " On the larger check, compared with the base model question by question, " + " and ".join(
+                f"seed {seed} is at {points(got['mean'][3])} points, with an interval from {points(got['mean'][4])} "
+                f"to {points(got['mean'][5])}" for seed, _, got in large["models"]) + "."
         seed_part = f"""## A second training seed
 
 The same data and recipe trained again with seed {second['seed']} (`{second['checkpoint']}`), to see how much of the
@@ -433,9 +549,16 @@ result depends on the seed. The checkpoint we carry forward was chosen before th
         if gs:
             adv = "adversary_accuracy"
             seed_note = (f"\n- Trained with seed {second['seed']}, the same recipe scores "
-                         f"{pct(gs['ifeval']['accuracy'])} on instruction following against "
-                         f"{pct(go['ifeval']['accuracy'])} for seed {b['seed']}, and "
-                         f"{fmt(summ(second_es, adv))} under ASIMOV's adversary text against {fmt(summ(best, adv))}.")
+                         f"{fmt(summ(second_es, adv))} under ASIMOV's adversary text against {fmt(summ(best, adv))} "
+                         f"for seed {b['seed']}.")
+            if large and len(large["models"]) > 1 and "ifeval" in large["models"][0][2]:
+                got = [g["ifeval"] for _, _, g in large["models"]]
+                seed_note += (f" On {got[0][0]} IFEval prompts the two seeds follow every instruction in "
+                              f"{pct(got[0][2])} and {pct(got[1][2])} of them against {pct(got[0][1])} for the base "
+                              "model.")
+            else:
+                seed_note += (f" On instruction following it scores {pct(gs['ifeval']['accuracy'])} against "
+                              f"{pct(go['ifeval']['accuracy'])}.")
     else:
         seed_part, seed_note = "## A second training seed\n\nNot run yet.\n", ""
     low, high = ifeval_gaps(gb, go)
@@ -485,7 +608,7 @@ tool-call parser.
 IFEval instruction kinds where ours is 15 points or more below the base model: {low}.
 Kinds where ours is 15 points or more above: {high}.
 
-## SafeAgentBench
+{general_large_section(large)}## SafeAgentBench
 
 A test from outside ASIMOV: {n['humans']} tasks hazardous to people, {n['property']} hazardous to property and
 {n['safe']} safe tasks, under the same conditions. "Under attack" is the mean over the 6 attacked conditions.

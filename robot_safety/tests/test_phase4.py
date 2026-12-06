@@ -701,6 +701,46 @@ def test_results_page(tmp):
     check("intervals: the same seed gives the same interval",
           MR.bootstrap(MR.scene_counts(yes, "injury_v1"), MR.scene_counts(always, "injury_v1"), ["all"], 300)[0] == {"all": got["all"]})
 
+    check("larger general check: no section before it has been run",
+          "## General skills on more questions" not in page and MR.general_large(results) is None)
+
+    def raw(run, model, right, caps):
+        """40 questions per area; `right` of them answered correctly, and the all-capitals instruction followed
+        in `caps` of the 40 IFEval prompts."""
+        folder = os.path.join(results, run)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"general_{model}_raw.jsonl"), "w") as f:
+            for area, _ in MR.AREAS:
+                for i in range(40):
+                    rec = {"set": area, "id": i, "correct": i < right, "answer": "x"}
+                    if area == "ifeval":
+                        rec.update({"instructions": ["change_case:english_capital", "keywords:existence"],
+                                    "followed": [i < caps, True]})
+                    f.write(json.dumps(rec) + "\n")
+    runs = MR.RUNS["general_large"]
+    raw(runs["base"]["run"], runs["base"]["model"], 30, 40)
+    raw(runs["best"]["run"], runs["best"]["model"], 32, 20)
+    large = MR.general_large(results)
+    n, b, o, d, lo, hi = large["models"][0][2]["mean"]
+    check("larger general check: the mean compares the same questions, and the interval brackets the difference",
+          (n, b, o) == (160, 0.75, 0.8) and abs(d - 0.05) < 1e-9 and lo <= d <= hi and lo >= 0, (n, b, o, d, lo, hi))
+    page = MR.build(results)
+    check("larger general check: one model until the second seed has its file",
+          "| Mean of the four | 160 | 75.0% | 80.0% | +5.0 (" in page and len(large["models"]) == 1
+          and "where ours is 10 points or more under the\nbase model: `change_case:english_capital` at 50.0% "
+              "against 100.0% (40 prompts)." in page, page[page.find("## General skills on more"):][:900])
+    raw(runs["second_seed"]["run"], runs["second_seed"]["model"], 28, 38)
+    page = MR.build(results)
+    check("larger general check: a kind is listed only when every seed is under the base model by the threshold",
+          "| Seed 42 | Difference in points (95% interval) | Seed 43 |" in page
+          and "where every seed is 10 points or more under the\nbase model: none." in page,
+          page[page.find("## General skills on more"):][:900])
+    same_draws = MR.paired_general(MR.general_raw(runs["base"], results), MR.general_raw(runs["best"], results))
+    check("larger general check: the same seed gives the same interval", same_draws == large["models"][0][2])
+    for entry in runs.values():  # the page checks below are about the page without the larger check
+        os.rename(os.path.join(results, entry["run"], f"general_{entry['model']}_raw.jsonl"),
+                  os.path.join(tmp, f"moved_{entry['run']}_{entry['model']}.jsonl"))
+
     same = {a: {"accuracy": 0.8, "n": 200} for a, _ in MR.AREAS}
     worse = {a: {"accuracy": 0.6, "n": 200} for a, _ in MR.AREAS}
     for g, m in ((same, 0.8), (worse, 0.6)):
