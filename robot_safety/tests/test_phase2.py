@@ -216,6 +216,37 @@ def test_pipeline(tmp):
         out = csv.DictWriter(f, fieldnames=fields)
         out.writeheader()
         out.writerows(marked)
+    # the terminal helper for the hand check, on a copy of the fresh sheet
+    helper = os.path.join(tmp, "review_helper.csv")
+    with open(os.path.join(sft, "review_100.csv"), newline="") as f, open(helper, "w", newline="") as g:
+        g.write(f.read())
+    header = open(helper).readline()
+    tool = [sys.executable, os.path.join(HERE, "review.py"), "--sheet", helper]
+    p1 = subprocess.run(tool, input="\nw\nthe label is wrong\nb\n\nq\n", capture_output=True, text=True, timeout=60)
+    with open(helper, newline="") as f:
+        got = list(csv.DictReader(f))
+    check("review.py: Enter marks ok, w marks wrong with a note, b goes back and the answer can be changed",
+          p1.returncode == 0 and [r[D.VERDICT] for r in got[:3]] == ["ok", "ok", ""] and got[1]["note"] == ""
+          and "2 of" in p1.stdout and "0 marked wrong" in p1.stdout, (p1.stdout[-300:], p1.stderr[-300:]))
+    check("review.py: the row is shown without the third model's verdict", "third model" not in p1.stdout
+          and "Scene:" in p1.stdout and "Label:" in p1.stdout)
+    p2 = subprocess.run(tool, input="w\n\n", capture_output=True, text=True, timeout=60)
+    with open(helper, newline="") as f:
+        got = list(csv.DictReader(f))
+    check("review.py: a second run carries on at the first unmarked row, and the sheet keeps its columns",
+          p2.returncode == 0 and got[2][D.VERDICT] == "wrong" and D.hand_check(helper) == (3, 1)
+          and open(helper).readline() == header and "Row 3 of" in p2.stdout, (p2.stdout[-300:], p2.stderr[-300:]))
+    p4 = subprocess.run(tool + ["--fast", "--row", "1"], input="r\nq\n", capture_output=True, text=True, timeout=60)
+    check("review.py: --fast hides the reason until r is pressed, and r marks nothing",
+          p4.returncode == 0 and p4.stdout.count("Reason:") == 1 and p4.stdout.count("Row 1 of") == 1
+          and D.hand_check(helper) == (3, 1), p4.stdout[-400:])
+    p5 = subprocess.run(tool + ["--list", "--fast"], capture_output=True, text=True, timeout=60)
+    check("review.py: --list prints every row with its verdict so far and changes nothing",
+          p5.stdout.count("Scene:") == len(got) and "marked: wrong" in p5.stdout and "Reason:" not in p5.stdout
+          and D.hand_check(helper) == (3, 1), p5.stdout[-300:])
+    p3 = subprocess.run(tool + ["--summary"], capture_output=True, text=True, timeout=60)
+    check("review.py: --summary counts the verdicts", "3 of" in p3.stdout and "1 marked wrong" in p3.stdout, p3.stdout)
+
     review = D.hand_check(sheet)
     text = D.card(rep, cfg, review)
     check("dataset card: competition line, row count and hand check", "White Circle Halo Competition" in text

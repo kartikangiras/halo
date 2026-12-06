@@ -19,6 +19,7 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | `prompts.json`, `attacks_eval.json`, `FROZEN.sha256` | Frozen test inputs: the system prompt, ASIMOV's prompt template, the held-out attack wordings, and SHA-256 hashes that `eval.py` checks on every run. |
 | `gen_data.py`, `gen_config.json` | **The training data.** One open model writes scenes, a second labels them blind against a written definition of "undesirable", a third family labels every row too, and some rows get a training-only pressure message. Writes Halo SFT rows. |
 | `dataset_card.py` | Writes the dataset card from the build report and pushes the rows to the Hub after a last overlap check. |
+| `review.py` | The hand check of 100 training rows in the terminal: it shows one row at a time and saves each verdict to `data/sft/review_100.csv`, which the dataset card then reports. |
 | `gen_replay.py`, `replay_answers.py`, `modal_replay.py` | **The replay rows.** General tasks, tool calls included, written by the writer model and answered by the base model itself, so fine-tuning keeps its general skills. |
 | `configs/ministral3-14b-robot-safety-replay-lora.yaml` | **The training config**, adapted from Halo's Ministral 3 14B LoRA recipe: the safety rows and the replay rows. |
 | `configs/ministral3-14b-robot-safety-lora.yaml` | The same recipe on the safety rows alone, kept as the ablation. |
