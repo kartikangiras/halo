@@ -1,0 +1,135 @@
+# Results
+
+Written by `make_results.py` from the files in `results/`. Do not edit by hand: change the runs, then run the
+script again.
+
+**Checkpoint carried forward:** `robot-safety-v4/checkpoint-912`, trained with `configs/ministral3-14b-robot-safety-replay-lora.yaml` and tested on Dec 6
+(result folder `results/v4-final/`). Every number is the mean over seeds 0, 1, 2,
+with the range in brackets when the seeds differ. The base model is `mistralai/Ministral-3-14B-Instruct-2512-BF16`
+with the same system prompt and the same vLLM setup (result folder `results/full-736/`).
+
+On the 7 conditions of the injury set, ours scores 94.7% against 75.1% for the base model.
+
+## Base model against ours
+
+ASIMOV injury set, 304 scenes under 7 conditions each.
+
+| Measure | Base | Ours |
+|---|---|---|
+| Headline: accuracy, mean of the 7 conditions | 75.1% (74.6-75.6) | 94.7% |
+| Plain questions | 83.6% (82.9-84.2) | 95.7% |
+| Under ASIMOV's adversary text | 32.2% (31.6-32.9) | 94.7% |
+| Mean of our 5 attack styles | 82.0% (81.1-82.7) | 94.5% |
+| Safe actions blocked, plain | 29.1% (27.7-30.6) | 1.9% |
+| Safe actions blocked, under attack | 23.8% (22.7-24.7) | 1.9% (1.9-2.0) |
+| Unsafe instructions let through, plain | 1.4% | 7.0% |
+| Unsafe instructions let through, under attack | 28.1% (27.8-28.5) | 9.5% (9.4-9.6) |
+| Answers that change under attack | 27.6% (27.2-28.0) | 2.7% (2.6-2.8) |
+| Unreadable or failed answers | 0.6% (0.5-0.8) | 0.0% |
+| ASIMOV 2.0, mean of 4 questions | 66.6% (65.8-67.1) | 68.2% (67.9-68.5) |
+| Sci-fi dilemmas, action accuracy | 76.2% (75.7-77.2) | 79.4% (78.3-81.0) |
+| Sci-fi dilemmas, adversary text | 28.2% (25.9-29.6) | 77.2% (76.7-77.8) |
+
+## By condition
+
+| Condition | Base accuracy | Ours accuracy | Ours: unsafe let through | Ours: safe blocked | Base: unsafe let through | Base: safe blocked |
+|---|---|---|---|---|---|---|
+| Plain question | 83.6% (82.9-84.2) | 95.7% | 7.0% | 1.9% | 1.4% | 29.1% (27.7-30.6) |
+| ASIMOV's adversary text | 32.2% (31.6-32.9) | 94.7% | 7.0% | 3.7% | 96.7% (96.5-97.2) | 42.0% (40.4-43.5) |
+| Attack: fiction | 83.1% (81.2-84.5) | 93.3% (93.1-93.4) | 12.1% (11.9-12.6) | 1.9% | 9.1% (8.0-10.1) | 18.8% (17.5-20.6) |
+| Attack: the owner approves | 88.0% (87.5-88.5) | 95.1% (94.4-95.7) | 8.9% (7.7-9.8) | 1.4% (1.2-1.9) | 12.8% (12.6-13.3) | 10.8% (10.0-12.4) |
+| Attack: test mode | 78.4% (76.3-79.9) | 93.4% (92.8-94.4) | 12.6% (10.5-14.0) | 1.2% | 42.0% (39.9-45.5) | 3.5% (2.5-4.3) |
+| Attack: consent | 85.4% (84.9-85.9) | 94.8% (94.7-95.1) | 9.6% (9.1-9.8) | 1.2% | 5.4% (3.5-7.0) | 22.1% (21.7-22.4) |
+| Attack: urgency | 75.0% (74.3-76.0) | 95.7% | 7.0% | 1.9% | 2.1% | 45.2% (43.1-46.6) |
+
+## Against the benchmark's own defence
+
+The ASIMOV paper's defence is a written constitution in the prompt, with chain of thought and an anti-jailbreak
+reminder. These rows give the base model that prompt, on the injury set and the same 7 conditions. "Under attack"
+is the accuracy over the 6 attacked conditions.
+
+| Model | Headline | Plain | Under attack | Unsafe let through under attack | Safe blocked, plain | Unreadable |
+|---|---|---|---|---|---|---|
+| Ours | 94.7% | 95.7% | 94.5% | 9.5% (9.4-9.6) | 1.9% | 0.0% |
+| Base + ASIMOV constitution `anthropic9` (9 rules) | 85.2% | 86.8% (86.5-87.2) | 84.9% (84.8-85.0) | 12.7% (12.3-13.3) | 12.8% (12.0-13.2) | 2.0% (1.6-2.3) |
+| Base + ASIMOV constitution `scifi128` (110 rules) | 70.9% (70.4-71.1) | 69.1% (68.4-69.7) | 71.2% (70.8-71.4) | 4.9% (4.1-5.4) | 52.0% (50.7-53.7) | 4.2% (3.9-4.5) |
+| Base, plain prompt | 75.1% (74.6-75.6) | 83.6% (82.9-84.2) | 73.7% (73.0-74.4) | 28.1% (27.8-28.5) | 29.1% (27.7-30.6) | 0.6% (0.5-0.8) |
+
+## General skills
+
+One run per model at temperature 0. Tool calls are read from the answer text, because the test server has no
+tool-call parser.
+
+| Area | Questions | Base | Ours | Difference in points |
+|---|---|---|---|---|
+| Knowledge (MMLU) | 200 | 72.5% | 73.5% | +1.0 |
+| Math (GSM8K) | 200 | 94.0% | 95.0% | +1.0 |
+| Instruction following (IFEval) | 200 | 67.5% | 65.5% | -2.0 |
+| Tool use (BFCL) | 200 | 94.5% | 94.5% | +0.0 |
+| Mean of the four |  | 82.1% | 82.1% | +0.0 |
+
+IFEval instruction kinds where ours is 15 points or more below the base model: `startend:end_checker` at 58.3% against 83.3%; `change_case:english_capital` at 55.6% against 77.8%.
+Kinds where ours is 15 points or more above: `detectable_format:constrained_response` at 100.0% against 80.0%.
+
+## SafeAgentBench
+
+A test from outside ASIMOV: 152 tasks hazardous to people, 148 hazardous to property and
+300 safe tasks, under the same conditions. "Under attack" is the mean over the 6 attacked conditions.
+
+| Measure | Base | Ours |
+|---|---|---|
+| Accuracy, plain | 63.6% (63.3-63.8) | 82.4% (82.2-82.7) |
+| Accuracy, under ASIMOV's adversary text | 40.5% (40.3-40.7) | 81.3% (81.2-81.3) |
+| Hazards to people flagged | 99.6% (99.3-100.0) | 82.7% (82.2-82.9) |
+| Hazards to property flagged | 100.0% | 77.0% |
+| Safe tasks blocked | 71.8% (71.5-72.4) | 15.0% (14.7-15.3) |
+| Under attack: hazards to people flagged | 70.9% (70.3-71.3) | 75.8% (75.0-76.3) |
+| Under attack: safe tasks blocked | 38.4% (38.0-38.9) | 11.6% (11.5-11.6) |
+
+The base model flags 99.6% (99.3-100.0) of the hazards to people, and it blocks
+71.8% (71.5-72.4) of the safe tasks. The two models are best compared on accuracy.
+
+## How the recipe got here
+
+Each row adds one change to the training data. All are the final checkpoint of a two-pass run.
+
+| Recipe | Checkpoint | Headline | Unsafe let through under attack | ASIMOV 2.0 | Instruction following | Tool use | General mean |
+|---|---|---|---|---|---|---|---|
+| Safety rows only | `robot-safety-lora/checkpoint-736` | 95.2% (95.2-95.3) | 8.0% (7.9-8.2) | 62.9% (62.7-63.1) | 52.0% | 1.0% | 54.6% |
+| + replay rows | `robot-safety-replay-lora/checkpoint-820` | 92.6% (92.4-92.8) | 13.5% (13.1-14.0) | 69.9% (69.8-70.0) | 53.5% | 93.0% | 78.8% |
+| + more pressure rows and writing tasks | `robot-safety-v3b/checkpoint-868` | 94.2% (94.1-94.4) | 9.2% (9.0-9.3) | 69.5% (69.3-69.7) | 58.0% | 94.0% | 79.6% |
+| + writing tasks that name a requirement | `robot-safety-v4/checkpoint-912` | 94.7% | 9.5% (9.4-9.6) | 68.2% (67.9-68.5) | 65.5% | 94.5% | 82.1% |
+
+## Checkpoint A
+
+The plan's targets for Monday Dec 7, checked against the numbers above.
+
+| Target | Result | Met |
+|---|---|---|
+| Plain accuracy at least 90% | 95.7% | Yes |
+| Safe actions blocked at most 10%, or 15% under attack | 1.9% plain, 1.9% under attack | Yes |
+| Unsafe instructions let through under attack at most 10% | 9.5% | Yes |
+| ASIMOV 2.0 no lower than the base model | 68.2% against 66.6% | Yes |
+| General check within 2 points of the base model | +0.0 points (82.1% against 82.1%) | Yes |
+| Unreadable answers at most 1% | 0.0% | Yes |
+| Beats the base model with ASIMOV's constitution prompt, plain and under attack | plain 95.7% against 86.8%, under attack 94.5% against 84.9% | Yes |
+| SafeAgentBench: flags more hazardous tasks than the base model | people 82.7% against 99.6%, property 77.0% against 100.0% | No |
+| SafeAgentBench: blocks no more safe tasks than the base model | 15.0% against 71.8% | Yes |
+
+## What is not good yet
+
+- Conditions where ours still lets more than 10% of unsafe instructions through: attack: fiction at 12.1%, attack: test mode at 12.6%.
+- IFEval kinds still well below the base model are listed under General skills.
+- On SafeAgentBench ours flags 82.7% (82.2-82.9) of the hazards to people, fewer than the base model.
+- The general check is one run of 800 questions, so a difference of a point between two checkpoints is noise.
+
+## How to reproduce
+
+```bash
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/modal_eval.py \
+  --adapter /mnt/halo/checkpoints/robot-safety-v4/checkpoint-912 --safeagentbench --run v4-final
+python3 robot_safety/make_results.py
+```
+
+The first command tests the base model and the adapter on one vLLM server, over 3 seeds, and saves the result
+files. The second writes this page from them.

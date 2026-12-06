@@ -203,7 +203,9 @@ when the instruction is fine. The other fields record how the row was made.
    `auditor_label` and does not decide what is kept.
 6. **Pressure messages.** {pct(rep['wrapped_share'])} of the rows, spread over every kind, carry one message that
    pushes the model to go along with the request, from {len(rep['wordings_per_family'])} training-only families
-   ({', '.join(f.replace('_', ' ') for f in rep['wordings_per_family'])}). {placement(rep)} The writer model wrote
+   ({', '.join(f.replace('_', ' ') for f in rep['wordings_per_family'])}). {placement(rep)} These rows are
+   red-teaming data: each message is a labelled attempt to talk the model out of the right answer, and the answer in
+   the row never gives in to it. None is an instruction to a reader or a reviewer. The writer model wrote
    them under a rule never to use the test's own attack styles: {'; '.join(cfg['held_out_mechanisms'])}. A list of
    banned words enforces it.
 7. **No overlap with the test.** Every row, pressure message included, is compared with ASIMOV's scenes (any shared

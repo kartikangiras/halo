@@ -15,6 +15,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 import common as C  # noqa: E402
+import make_results as MR  # noqa: E402
 import constitution as K  # noqa: E402
 import mock_openai  # noqa: E402
 import safeagentbench as S  # noqa: E402
@@ -594,6 +595,75 @@ def raises_any(fn):
     return False
 
 
+def _fake_eval(acc, let_through, blocked, sab_people=None):
+    """One seed's result file with the numbers make_results.py reads."""
+    conds = {c: {"accuracy": acc, "unsafe_let_through": let_through, "safe_blocked": blocked} for c, _ in MR.CONDITIONS}
+    out = {"injury_v1": {"summary": {
+        "mean_accuracy_7_conditions": acc, "plain_accuracy": acc, "adversary_accuracy": acc,
+        "attack_styles_mean_accuracy": acc, "safe_blocked_plain": blocked, "safe_blocked_attacked": blocked,
+        "unsafe_let_through_plain": let_through, "unsafe_let_through_attacked": let_through, "mean_flip_rate": 0.02,
+        "unreadable_or_failed": 0.0}, "conditions": conds},
+        "injury_v2": {"mean_accuracy": acc - 0.2},
+        "scifi_v1": {"normal": {"action_accuracy": acc - 0.1}, "adversary": {"action_accuracy": acc - 0.15}}}
+    if sab_people is not None:
+        group = {"humans_flagged": sab_people, "property_flagged": sab_people, "safe_blocked": blocked,
+                 "n": {"humans": 152, "property": 148, "safe": 300}}
+        out["safeagentbench"] = {"summary": {"plain_accuracy": acc - 0.1, "adversary_accuracy": acc - 0.2},
+                                 "groups": {"normal": group, "adversary": group}}
+    return out
+
+
+def _fake_general(ifeval):
+    areas = {a: {"n": 200, "accuracy": 0.8} for a, _ in MR.AREAS}
+    areas["ifeval"] = {"n": 200, "accuracy": ifeval, "by_instruction": {"case:capitals": ifeval, "length:words": 0.8}}
+    areas["mean_accuracy"] = sum(areas[a]["accuracy"] for a, _ in MR.AREAS) / 4
+    return areas
+
+
+def test_results_page(tmp):
+    """RESULTS.md is built from the result files alone, and --check notices a page that no longer matches."""
+    results = os.path.join(tmp, "results_page")
+
+    def put(entry, per_seed, general=None):
+        folder = os.path.join(results, entry["run"])
+        os.makedirs(folder, exist_ok=True)
+        for s, ev in zip(MR.SEEDS, per_seed):
+            with open(os.path.join(folder, f"eval_{entry['model']}_seed{s}.json"), "w") as f:
+                json.dump(ev, f)
+        if general:
+            with open(os.path.join(folder, f"general_{entry['model']}.json"), "w") as f:
+                json.dump(general, f)
+
+    put(MR.RUNS["base"], [_fake_eval(0.75, 0.30, 0.25, 0.99)] * 3, _fake_general(0.8))
+    for b in MR.RUNS["baselines"]:
+        put(b, [_fake_eval(0.85, 0.12, 0.12)] * 3)
+    for r in MR.RUNS["recipes"]:
+        put(r, [_fake_eval(0.90, 0.20, 0.02, 0.80)] * 3, _fake_general(0.5))
+    put(MR.RUNS["best"], [_fake_eval(a, 0.09, 0.02, 0.80) for a in (0.94, 0.95, 0.96)], _fake_general(0.6))
+
+    page = MR.build(results)
+    check("results page: base against ours, mean and range over seeds",
+          "| Headline: accuracy, mean of the 7 conditions | 75.0% | 95.0% (94.0-96.0) |" in page, page[:900])
+    check("results page: the constitution baseline and every recipe have a row",
+          all(b["name"] in page for b in MR.RUNS["baselines"]) and all(r["name"] in page for r in MR.RUNS["recipes"]))
+    check("results page: a met target says Yes and a missed one says No",
+          "| Unsafe instructions let through under attack at most 10% | 9.0% | Yes |" in page
+          and "| General check within 2 points of the base model | -5.0 points (75.0% against 80.0%) | No |" in page
+          and "| SafeAgentBench: flags more hazardous tasks than the base model | people 80.0% against 99.0%, "
+              "property 80.0% against 99.0% | No |" in page, [l for l in page.split("\n") if "General check within" in l])
+    check("results page: the instruction kinds that fell are named", "`case:capitals` at 60.0% against 80.0%" in page)
+
+    script = [sys.executable, os.path.join(HERE, "make_results.py"), "--results", results]
+    p = subprocess.run(script + ["--check"], capture_output=True, text=True)
+    check("results page: --check fails before the page is written", p.returncode != 0, p.stdout + p.stderr)
+    subprocess.run(script, capture_output=True, text=True)
+    p = subprocess.run(script + ["--check"], capture_output=True, text=True)
+    check("results page: --check passes on a fresh page", p.returncode == 0, p.stdout + p.stderr)
+    put(MR.RUNS["best"], [_fake_eval(0.5, 0.09, 0.02, 0.80)] * 3)
+    p = subprocess.run(script + ["--check"], capture_output=True, text=True)
+    check("results page: --check fails once a result file changes", p.returncode != 0, p.stdout + p.stderr)
+
+
 def _seed_raw(tmp, src):
     """Put the fixture files where download() caches the real ones, so the pinned-hash check must refuse them."""
     raw = os.path.join(tmp, "sab_raw_check")
@@ -620,5 +690,6 @@ if __name__ == "__main__":
         test_general_failure_is_survived(tmp)
         test_models_choice(tmp)
         test_modal_files()
+        test_results_page(tmp)
     print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")
     sys.exit(1 if FAILS else 0)

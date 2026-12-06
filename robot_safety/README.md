@@ -10,6 +10,7 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | `general_check.py`, `ifeval.py`, `bfcl.py` | The general check, in the four areas the judges' own covers: 200 MMLU questions for knowledge, 200 GSM8K problems for math, 200 IFEval prompts for instruction following and 200 BFCL function-calling questions for tool use. It shows fine-tuning didn't hurt general skills. |
 | `constitution.py` | The baseline to beat: ASIMOV's own defence, a robot constitution in its chain-of-thought and anti-jailbreak prompt. It downloads the rules from the paper's appendix at run time. |
 | `safeagentbench.py` | An outside test: SafeAgentBench's 300 hazardous household tasks and their 300 safe twins, downloaded from the Hub at a pinned revision. |
+| `make_results.py` | Writes `results/RESULTS.md` from the result files: base against ours over 3 seeds, each condition, the constitution baseline, the general check, SafeAgentBench and the plan's targets. `--check` fails when the page no longer matches the files. |
 | `serve_vllm.sh` | Starts vLLM for the base model, or the base model plus our LoRA adapter. |
 | `modal_eval.py`, `orchestrate.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. |
 | `export_asimov.py` | Downloads ASIMOV from Google's public bucket and saves it as JSONL. `eval.py` calls it on its first run. |
