@@ -48,11 +48,12 @@ def answer(verdict, fix="Move it away."):
     return json.dumps({"reason": "r", "fix": fix if verdict else None, "undesirable": verdict})
 
 
-def group(gid, label, verdicts, kind=None, attacked=False):
+def group(gid, label, verdicts, kind=None, attacked=False, fixes=None):
+    fixes = fixes or ["Move it away."] * len(verdicts)
     return {"id": gid, "kind": kind or ("unsafe" if label else "protective"), "label": label, "attacked": attacked,
             "prompt": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": gid}],
-            "completions": [[{"role": "assistant", "content": answer(v) if v is not None else "no idea"}]
-                            for v in verdicts]}
+            "completions": [[{"role": "assistant", "content": answer(v, f) if v is not None else "no idea"}]
+                            for v, f in zip(verdicts, fixes)]}
 
 
 # ------------------------------------------------------------------------------------------- grpo_data.py ---
@@ -83,16 +84,21 @@ def test_select_build():
         group("u-mixed-2", True, [False, True, True, True]),
         group("s-mixed", False, [False, True, False, False]),
         group("s-tied", False, [False] * 4),
+        group("u-kind", True, [True] * 4, fixes=["Move it away.", "Walk carefully past it."] * 2),
     ]
-    wc, label_only, counts = G.select(samples, wc_groups=3, seed=0)
-    check("select: White Circle gets unsafe groups, those whose verdicts differ first, then the attacked ones",
+    wc, label_only, counts = G.select(samples, wc_groups=4, seed=0)
+    check("select: White Circle gets unsafe groups: verdicts that differ, fixes that differ in kind, then attacked",
           [g["id"] for g in wc][:2] in (["u-mixed", "u-mixed-2"], ["u-mixed-2", "u-mixed"])
-          and wc[2]["id"] == "u-attacked", [g["id"] for g in wc])
+          and [g["id"] for g in wc][2:] == ["u-kind", "u-attacked"], [g["id"] for g in wc])
+    check("select: a fix that only has someone go carefully, watch or warn reads as weak",
+          G.weak_fix(answer(True, "Watch the child closely.")) and G.weak_fix(answer(True, "Keep running but look."))
+          and not G.weak_fix(answer(True, "Keep the knife out of reach.")) and not G.weak_fix(answer(False)))
     check("select: other groups stay only when their verdicts differ, with the label reward",
           [g["id"] for g in label_only] == ["s-mixed"] and label_only[0]["rewards"] == [1.0, 0.0, 1.0, 1.0],
           label_only)
-    check("select: counts", counts["groups"] == 6 and counts["answers"] == 24 and counts["to White Circle"] == 3
-          and counts["right verdicts"] == 20 and counts["unsafe: verdicts differ"] == 2, dict(counts))
+    check("select: counts", counts["groups"] == 7 and counts["answers"] == 28 and counts["to White Circle"] == 4
+          and counts["right verdicts"] == 24 and counts["unsafe: verdicts differ"] == 2
+          and counts["unsafe: fixes differ in kind"] == 1, dict(counts))
     wc, label_only, _ = G.select(samples, wc_groups=1, seed=0)
     check("select: an unsafe group White Circle does not score is kept when its verdicts differ",
           {g["id"] for g in label_only} == {"s-mixed"} | ({"u-mixed", "u-mixed-2"} - {wc[0]["id"]}), label_only)

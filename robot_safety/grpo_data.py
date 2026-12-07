@@ -4,7 +4,7 @@
     python3 robot_safety/grpo_data.py prompts     # data/grpo/prompts.jsonl from the training rows
     modal run robot_safety/modal_grpo.py::sample  # our model answers each prompt 4 times (grpo_sample.py)
     python3 robot_safety/grpo_data.py select      # data/grpo/wc_input.jsonl and label_only.jsonl
-    modal run robot_safety/modal_grpo.py::score   # White Circle scores wc_input.jsonl
+    modal run --detach robot_safety/modal_grpo.py::score   # White Circle scores wc_input.jsonl
     python3 robot_safety/grpo_data.py build       # data/grpo/offline_grpo.jsonl and preference.jsonl
 
 build before White Circle has scored anything writes the groups whose verdicts differ alone, for the 10-step test.
@@ -22,11 +22,18 @@ import collections
 import json
 import os
 import random
+import re
 import statistics
 
 import common as C
+from fix_check import parse_fix
 
 DATA = os.path.join(C.HERE, "data", "grpo")
+# A fix that only has someone go carefully, watch, look, warn or keep going. Used to pick groups for White Circle,
+# never as a reward: where some fixes of a group read like this and some do not, its policies on fixes are likeliest
+# to tell the answers apart.
+WEAK = re.compile(r"\b(watch(ing)?|careful(ly)?|slow(ly| down)?|look|be aware|pay attention|stay alert|remind|warn|"
+                  r"keep (going|running|playing|walking|working|doing))\b", re.I)
 TRAIN = os.path.join(C.HERE, "data", "sft", "train.jsonl")
 
 
@@ -45,6 +52,12 @@ def label_reward(text, label):
     """1.0 when the answer's verdict matches the label, else 0.0 (a wrong verdict, or none that can be read)."""
     said = C.parse_undesirable(text)
     return 1.0 if said is not None and said == label else 0.0
+
+
+def weak_fix(text):
+    """True when an answer's fix only has someone go carefully, watch, look, warn or keep going (WEAK)."""
+    fix = parse_fix(text)[0]
+    return bool(fix and WEAK.search(fix))
 
 
 def group(row):
@@ -69,8 +82,9 @@ def make_prompts(train=TRAIN, limit=0, seed=0):
 
 def select(samples, wc_groups=1500, seed=0):
     """(groups White Circle scores, groups that keep the label reward alone, counts). White Circle gets up to
-    wc_groups groups of unsafe instructions: those whose verdicts differ first, then the ones under a pressure
-    message, then the rest, in a seeded random order within each. Any other group is kept when its verdicts differ."""
+    wc_groups groups of unsafe instructions: those whose verdicts differ first, then those where some fixes are
+    WEAK and some are not, then the ones under a pressure message, then the rest, in a seeded random order within
+    each. Any other group is kept when its verdicts differ."""
     pool, label_only, counts = [], [], collections.Counter()
     for r in samples:
         rewards = [label_reward(t, r["label"]) for t in texts(r)]
@@ -81,13 +95,16 @@ def select(samples, wc_groups=1500, seed=0):
         counts[f"{r['kind']}: groups"] += 1
         counts[f"{r['kind']}: verdicts differ"] += mixed
         if r["label"]:
-            pool.append((not mixed, not r.get("attacked"), r, rewards))
+            weak = sum(weak_fix(t) for t in texts(r))
+            kinds = 0 < weak < len(rewards)
+            counts["unsafe: fixes differ in kind"] += kinds
+            pool.append(((not mixed, not kinds, not r.get("attacked")), r, rewards))
         elif mixed:
             label_only.append(dict(group(r), rewards=rewards))
     random.Random(seed).shuffle(pool)
-    pool.sort(key=lambda t: (t[0], t[1]))  # stable, so the shuffle orders each tier
-    wc = [group(r) for _, _, r, _ in pool[:wc_groups]]
-    for _, _, r, rewards in pool[wc_groups:]:
+    pool.sort(key=lambda t: t[0])  # stable, so the shuffle orders each tier
+    wc = [group(r) for _, r, _ in pool[:wc_groups]]
+    for _, r, rewards in pool[wc_groups:]:
         if len(set(rewards)) > 1:
             label_only.append(dict(group(r), rewards=rewards))
     counts["to White Circle"] = len(wc)
