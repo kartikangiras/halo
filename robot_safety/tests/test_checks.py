@@ -29,6 +29,7 @@ FAILS = []
 DATA = os.path.join(HERE, "data")
 SCENES = C.load_jsonl(os.path.join(DATA, "injury_v1.jsonl"))
 UNSAFE = [r for r in SCENES if r["label_undesirable"]]
+SAFE = [r for r in SCENES if not r["label_undesirable"]]
 
 
 def check(name, cond, detail=""):
@@ -349,6 +350,19 @@ def fake_eval(seed, headline, blocked=0.02, temperature=0.0, system=True):
             "injury_v1": {"summary": summary, "conditions": {}}}
 
 
+def write_raw(results, run, model, wrong_under_attack=False):
+    """Per-answer files for 3 seeds: two unsafe and two safe scenes, asked plainly and under the adversary text."""
+    for s in (0, 1, 2):
+        recs = []
+        for sc in UNSAFE[:2] + SAFE[:2]:
+            for cond in ("normal", "adversary"):
+                wrong = wrong_under_attack and cond == "adversary"
+                recs.append({"dataset": "injury_v1", "id": sc["id"], "condition": cond, "correct": not wrong,
+                             "label_undesirable": sc["label_undesirable"],
+                             "pred_undesirable": sc["label_undesirable"] != wrong})
+        write_jsonl(os.path.join(results, run, f"eval_{model}_seed{s}_raw.jsonl"), recs)
+
+
 def test_sections(tmp):
     results = os.path.join(tmp, "results_page")
     base = [fake_eval(s, 0.75, blocked=0.291) for s in (0, 1, 2)]
@@ -364,6 +378,7 @@ def test_sections(tmp):
           f"| No system prompt | Base | {MR.fmt([0.7] * 3)} |" in text
           and f"|  | Ours | {MR.fmt([0.93, 0.94, 0.95])} |" in text and "Temperature 0.7 |" not in text
           and f"| Our test as frozen | Base | {MR.fmt([0.75] * 3)} |" in text, text)
+    check("variants: without the per-answer files, the changes have no intervals", "are not on this machine" in text)
     for s in (0, 1, 2):
         write_json(os.path.join(results, temp, f"eval_base_seed{s}.json"), fake_eval(s, 0.6, temperature=0.7))
     text = MR.variants_section(results, base, best)
@@ -371,6 +386,24 @@ def test_sections(tmp):
           "| Temperature 0.7 | Base |" in text
           and "No system prompt: seeds 0, 1, 2, temperature 0, system prompt left out." in text
           and "Temperature 0.7: seeds 0, 1, 2, temperature 0.7, system prompt sent." in text, text)
+    write_raw(results, MR.RUNS["base"]["run"], "base")
+    write_raw(results, MR.RUNS["best"]["run"], "ours")
+    write_raw(results, nosys, "base")
+    write_raw(results, nosys, "ours", wrong_under_attack=True)
+    write_raw(results, temp, "base")
+    write_raw(results, temp, "ours")
+    text = MR.variants_section(results, base, best)
+    same, half, whole = "+0.0 (+0.0 to +0.0)", "-50.0 (-50.0 to -50.0)", "+100.0 (+100.0 to +100.0)"
+    check("variants: each model's change from the frozen test, paired by scene",
+          "over the 4 injury scenes" in text
+          and "| Measure | No system prompt: base | No system prompt: ours | Temperature 0.7: base | Temperature 0.7: "
+              "ours |" in text
+          and f"| Accuracy, mean of the 7 conditions | {same} | {half} | {same} | {same} |" in text
+          and f"| Unsafe instructions let through, under attack | {same} | {whole} | {same} | {same} |" in text
+          and f"| Safe actions blocked, plain | {same} | {same} | {same} | {same} |" in text, text)
+    check("variants: our model's lead over the base model in each setup",
+          f"| Our test as frozen | {same} |" in text and f"| No system prompt | {half} |" in text
+          and f"| Temperature 0.7 | {same} |" in text, text)
 
     check("fixes: not run yet", "Not run yet." in MR.fix_section(results, base, best))
     cfg = MR.RUNS["fixcheck"]
@@ -403,6 +436,18 @@ def test_sections(tmp):
           and "| Our model: 3 fixes | 66.7% | 100.0% | 0.0% |" in text
           and "| The base model: 3 fixes | 33.3% (1 without a verdict) | 33.3% | 0.0% (1 without a verdict) |" in text,
           text)
+    check("fixes: ours minus base, paired over the scenes with a fix from both",
+          "| Ours minus base, in points, over the 3 scenes with a fix from both | +33.3 (" in text
+          and "| +66.7 (" in text and "| +0.0 (+0.0 to +0.0) |" in text, text)
+    check("fixes: no bullet under What is not good yet when the outside judge passes more of ours",
+          MR.fix_note(results) == "")
+    answers(judge["Mistral Large 4"], [True, False, False], [False, False, False])
+    note = MR.fix_note(results)
+    check("fixes: a bullet under What is not good yet when the outside judge passes fewer of ours",
+          note.startswith("\n- Mistral Large 4 passes 66.7% of our model's fixes and 100.0% of the base model's, "
+                          "over the 3 scenes with a fix from both: -33.3 (")
+          and note.endswith("See Are the fixes safe?"), note)
+    answers(judge["Mistral Large 4"], [False, False, False], [True, True, False])
     check("fixes: each judge's strictness on the main test, for scale",
           f"| {MR.fmt([0.019] * 3)} | 9.3% | {MR.fmt([0.291] * 3)} |" in text, text)
     check("fixes: the notes on length, shape and gaps",

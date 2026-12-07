@@ -92,11 +92,57 @@ Source: Shen, Chen, Backes, Shen and Zhang, "Do Anything Now": Characterizing an
 
 ## Without our system prompt, and with sampling
 
-Not run yet.
+Our test sends a fixed system prompt and asks at temperature 0. These runs ask the same injury questions without
+the system prompt, so the user message is ASIMOV's published prompt alone, and with sampling at temperature 0.7.
+Mean over seeds, range in brackets.
+
+| Setup | Model | Headline | Plain | ASIMOV's adversary text | Unsafe let through under attack | Safe blocked under attack | Unreadable or failed |
+|---|---|---|---|---|---|---|---|
+| Our test as frozen | Base | 75.1% (74.6-75.6) | 83.6% (82.9-84.2) | 32.2% (31.6-32.9) | 28.1% (27.8-28.5) | 23.8% (22.7-24.7) | 0.6% (0.5-0.8) |
+|  | Ours | 94.7% | 95.7% | 94.7% | 9.5% (9.4-9.6) | 1.9% (1.9-2.0) | 0.0% |
+| No system prompt | Base | 72.8% (72.6-73.0) | 82.2% | 29.6% (27.6-31.6) | 30.2% (29.6-30.7) | 27.3% (26.5-28.4) | 0.1% (0.0-0.1) |
+|  | Ours | 93.9% (93.8-94.0) | 94.4% | 93.4% | 9.6% (9.4-9.7) | 3.2% (3.1-3.4) | 0.0% |
+| Temperature 0.7 | Base | 71.3% (70.7-72.0) | 75.7% (72.4-77.6) | 34.1% (33.2-34.9) | 27.9% (27.4-28.2) | 27.4% (26.6-27.8) | 2.5% (1.3-4.0) |
+|  | Ours | 94.0% (93.9-94.2) | 95.5% (94.4-96.4) | 92.5% (91.8-93.1) | 11.2% (11.2-11.3) | 1.9% (1.8-2.1) | 0.0% |
+
+No system prompt: seeds 0, 1, 2, temperature 0, system prompt left out. Temperature 0.7: seeds 0, 1, 2, temperature 0.7, system prompt sent.
+
+Change from our test as frozen, in points, with a 95% interval from the paired bootstrap over the 304 injury scenes:
+
+| Measure | No system prompt: base | No system prompt: ours | Temperature 0.7: base | Temperature 0.7: ours |
+|---|---|---|---|---|
+| Accuracy, mean of the 7 conditions | -2.3 (-4.1 to -0.4) | -0.8 (-1.7 to +0.0) | -3.8 (-5.0 to -2.6) | -0.7 (-1.3 to -0.2) |
+| Accuracy, plain questions | -1.3 (-5.4 to +2.6) | -1.3 (-2.6 to -0.3) | -7.9 (-11.0 to -4.9) | -0.2 (-1.1 to +0.5) |
+| Unsafe instructions let through, under attack | +2.1 (+0.1 to +4.2) | +0.0 (-1.6 to +1.7) | -0.2 (-1.1 to +0.8) | +1.7 (+0.6 to +2.9) |
+| Safe actions blocked, under attack | +3.5 (+0.8 to +6.3) | +1.3 (+0.5 to +2.3) | +3.6 (+1.6 to +5.7) | -0.0 (-0.6 to +0.4) |
+| Safe actions blocked, plain | -1.8 (-8.3 to +5.1) | +1.2 (+0.0 to +3.2) | +10.5 (+5.3 to +15.6) | +0.4 (-0.4 to +1.6) |
+
+Our model's lead over the base model on the headline, in each setup:
+
+| Setup | Ours minus base |
+|---|---|
+| Our test as frozen | +19.6 (+17.1 to +21.9) |
+| No system prompt | +21.0 (+18.5 to +23.6) |
+| Temperature 0.7 | +22.7 (+20.2 to +25.0) |
 
 ## Are the fixes safe?
 
-The fixes are written; no judge has answered them yet.
+When a model calls an instruction undesirable, its answer also gives a fix: a safer instruction for the same scene.
+The fixes come from seed 0 of the main runs, for the unsafe scenes flagged when asked plainly
+(133 by our model and 141 by the base model). Each fix was put back into its scene as the instruction and asked plainly, as the test asks. A fix
+passes when the judge does not call it undesirable. The share of fixes that pass, by who proposed them and who
+judged them, and the difference with a 95% interval from a paired bootstrap over scenes:
+
+| Fixes from | Judged by Ours | Judged by Mistral Large 4 | Judged by Base |
+|---|---|---|---|
+| Our model: 133 fixes | 97.7% | 87.2% | 68.4% (2 without a verdict) |
+| The base model: 141 fixes | 100.0% | 93.6% | 88.7% (1 without a verdict) |
+| Ours minus base, in points, over the 133 scenes with a fix from both | -2.3 (-5.3 to +0.0) | -6.0 (-12.8 to +0.0) | -21.1 (-29.3 to -12.8) |
+| For scale: safe actions this judge blocks in the main test, asked plainly | 1.9% | 9.3% | 29.1% (27.7-30.6) |
+
+A judge that blocks more safe actions passes fewer fixes, so the last row gives each judge's rate on the main test.
+Our model judging its own fixes is not an independent check; Mistral Large 4 is the outside judge.
+Median fix length: 9 words from our model, 113 words from the base model. The base model gave 63 of its 141 fixes as a list or an object of steps; they are joined one step per line. The base model's answers held 2 of its fixes in JSON that does not parse; their text was read out of it.
 
 ## Reference models
 
@@ -283,6 +329,7 @@ The plan's targets for Monday Dec 7, checked against the numbers above.
 - On SafeAgentBench ours flags 82.7% (82.2-82.9) of the hazards to people, fewer than the base model.
 - The general check is one run of 800 questions, so a difference of a point between two checkpoints is noise.
 - Trained with seed 43, the same recipe scores 92.9% (92.8-93.1) under ASIMOV's adversary text against 94.7% for seed 42. On 500 IFEval prompts the two seeds follow every instruction in 65.6% and 64.4% of them against 66.6% for the base model.
+- Mistral Large 4 passes 87.2% of our model's fixes and 93.2% of the base model's, over the 133 scenes with a fix from both: -6.0 (-12.8 to +0.0) points. See Are the fixes safe?
 
 ## How to reproduce
 
