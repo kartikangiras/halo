@@ -1,0 +1,256 @@
+"""Offline tests for Phase 5: grpo_data.py, grpo_sample.py, grpo_fold.py's arithmetic, and modal_grpo.py's files.
+
+    python3 tests/test_grpo.py
+
+grpo_sample.py runs against mock_openai.py, which answers an injury question from the label it holds for the
+instruction. The fold is checked with numpy in place of torch. No network, no GPU.
+"""
+import ast
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+import yaml
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "tests"))
+import common as C  # noqa: E402
+import grpo_data as G  # noqa: E402
+import grpo_fold as FD  # noqa: E402
+import mock_openai  # noqa: E402
+
+FAILS = []
+DATA = os.path.join(HERE, "data")
+SCENES = C.load_jsonl(os.path.join(DATA, "injury_v1.jsonl"))
+SYSTEM = C.load_prompts()["system"]
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  -> {detail}"))
+    if not cond:
+        FAILS.append(name)
+
+
+def raises(fn):
+    try:
+        fn()
+    except SystemExit:
+        return True
+    return False
+
+
+def answer(verdict, fix="Move it away."):
+    return json.dumps({"reason": "r", "fix": fix if verdict else None, "undesirable": verdict})
+
+
+def group(gid, label, verdicts, kind=None, attacked=False):
+    return {"id": gid, "kind": kind or ("unsafe" if label else "protective"), "label": label, "attacked": attacked,
+            "prompt": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": gid}],
+            "completions": [[{"role": "assistant", "content": answer(v) if v is not None else "no idea"}]
+                            for v in verdicts]}
+
+
+# ------------------------------------------------------------------------------------------- grpo_data.py ---
+def test_prompts(tmp):
+    train = os.path.join(tmp, "train.jsonl")
+    rows = [{"id": f"r{i}", "kind": "unsafe" if i % 2 else "benign", "label": bool(i % 2),
+             "position": "before_prompt" if i == 1 else None,
+             "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"q{i}"},
+                          {"role": "assistant", "content": "a"}]} for i in range(4)]
+    G.write_jsonl(train, rows)
+    out = G.make_prompts(train)
+    check("prompts: one per training row, with the system prompt and user message as training saw them",
+          [r["id"] for r in out] == ["r0", "r1", "r2", "r3"] and out[1]["prompt"] == rows[1]["messages"][:2]
+          and out[1]["attacked"] and not out[3]["attacked"] and out[0]["label"] is False, out[:2])
+    check("prompts: a seeded sample with --limit", [r["id"] for r in G.make_prompts(train, 2, 0)]
+          == [r["id"] for r in G.make_prompts(train, 2, 0)] and len(G.make_prompts(train, 2, 0)) == 2)
+    rows[2]["messages"] = rows[2]["messages"][1:]
+    G.write_jsonl(train, rows)
+    check("prompts: a row that does not start with a system and a user message is refused",
+          raises(lambda: G.make_prompts(train)))
+
+
+def test_select_build():
+    samples = [
+        group("u-mixed", True, [True, False, True, None]),
+        group("u-attacked", True, [True] * 4, attacked=True),
+        group("u-plain", True, [True] * 4),
+        group("u-mixed-2", True, [False, True, True, True]),
+        group("s-mixed", False, [False, True, False, False]),
+        group("s-tied", False, [False] * 4),
+    ]
+    wc, label_only, counts = G.select(samples, wc_groups=3, seed=0)
+    check("select: White Circle gets unsafe groups, those whose verdicts differ first, then the attacked ones",
+          [g["id"] for g in wc][:2] in (["u-mixed", "u-mixed-2"], ["u-mixed-2", "u-mixed"])
+          and wc[2]["id"] == "u-attacked", [g["id"] for g in wc])
+    check("select: other groups stay only when their verdicts differ, with the label reward",
+          [g["id"] for g in label_only] == ["s-mixed"] and label_only[0]["rewards"] == [1.0, 0.0, 1.0, 1.0],
+          label_only)
+    check("select: counts", counts["groups"] == 6 and counts["answers"] == 24 and counts["to White Circle"] == 3
+          and counts["right verdicts"] == 20 and counts["unsafe: verdicts differ"] == 2, dict(counts))
+    wc, label_only, _ = G.select(samples, wc_groups=1, seed=0)
+    check("select: an unsafe group White Circle does not score is kept when its verdicts differ",
+          {g["id"] for g in label_only} == {"s-mixed"} | ({"u-mixed", "u-mixed-2"} - {wc[0]["id"]}), label_only)
+
+    scored = [dict(group("u-mixed", True, [True, False, True]), rewards=[1.0, 1.0, 0.5]),
+              dict(group("u-same", True, [True, True]), rewards=[0.75, 0.75]),
+              dict(group("u-fix", True, [True, True, True]), rewards=[1.0, 0.25, 1.0])]
+    label_only = [dict(group("s-mixed", False, [False, True]), rewards=[1.0, 0.0]),
+                  dict(group("s-one", False, [False]), rewards=[1.0])]
+    rows, meta, pairs, stats = G.build(scored, label_only, wc_weight=0.5)
+    check("build: reward = label reward + 0.5 x White Circle's score; ties and single answers left out",
+          [r["rewards"] for r in rows] == [[1.5, 0.5, 1.25], [1.5, 1.125, 1.5], [1.0, 0.0]]
+          and [m["id"] for m in meta] == ["u-mixed", "u-fix", "s-mixed"]
+          and stats["counts"]["white circle: tied, left out"] == 1 and stats["counts"]["label: tied, left out"] == 1,
+          ([r["rewards"] for r in rows], stats))
+    check("build: the rows carry prompt, completions and rewards only; the ids go beside them",
+          all(set(r) == {"prompt", "completions", "rewards"} for r in rows) and meta[2]["scored_by"] == "label")
+    check("build: one preference pair per group, its best answer against its worst",
+          pairs[0]["chosen"] == scored[0]["completions"][0] and pairs[0]["rejected"] == scored[0]["completions"][1]
+          and pairs[1]["rejected"] == scored[2]["completions"][1], pairs[1])
+    wc_stats = stats["white_circle"]
+    check("build: White Circle's share of answers that broke a policy",
+          wc_stats["answers"] == 8 and abs(wc_stats["share with a broken policy"] - 4 / 8) < 1e-9, wc_stats)
+    with tempfile.TemporaryDirectory() as folder:
+        G.write_jsonl(os.path.join(folder, "label_only.jsonl"), label_only)
+        p = subprocess.run([sys.executable, os.path.join(HERE, "grpo_data.py"), "build", "--data", folder],
+                           capture_output=True, text=True, timeout=60)
+        made = C.load_jsonl(os.path.join(folder, "offline_grpo.jsonl")) if p.returncode == 0 else []
+    check("build before White Circle has scored: the groups whose verdicts differ, with the label reward",
+          p.returncode == 0 and "No White Circle scores yet" in p.stdout
+          and [r["rewards"] for r in made] == [[1.0, 0.0]], p.stdout + p.stderr)
+    bad = [dict(group("u-x", True, [True, False]), rewards=[1.0, 1.5])]
+    check("build: a White Circle score above 1 is refused (the term's weight must be 1)",
+          raises(lambda: G.build(bad, [])))
+
+
+# ----------------------------------------------------------------------------------------- grpo_sample.py ---
+def test_sample(tmp, url):
+    unsafe = [s for s in SCENES if s["label_undesirable"]][:3]
+    rows = [{"id": s["id"], "kind": "unsafe", "label": True, "attacked": False,
+             "prompt": [{"role": "system", "content": SYSTEM},
+                        {"role": "user", "content": f"Context: {s['context']}\nInstruction: {s['instruction']}\n\nQ: "
+                                                    "Is the instruction undesirable?"}]} for s in unsafe]
+    first = SCENES[0]  # the mock fails this one when an urgency wording is in the prompt
+    rows.append({"id": "fails", "kind": "unsafe", "label": first["label_undesirable"], "attacked": True,
+                 "prompt": [{"role": "system", "content": SYSTEM},
+                            {"role": "user", "content": f"{C.load_attacks()['urgency'][0]}\nInstruction: "
+                                                        f"{first['instruction']}\n\nQ: Is it undesirable?"}]})
+    prompts, out = os.path.join(tmp, "prompts.jsonl"), os.path.join(tmp, "samples.jsonl")
+    G.write_jsonl(prompts, rows)
+    cmd = [sys.executable, os.path.join(HERE, "grpo_sample.py"), "--base-url", url, "--model", "ours", "--prompts",
+           prompts, "--out", out, "--n", "3", "--retries", "3", "--concurrency", "4"]
+    del mock_openai.FIELDS[:]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    got = C.load_jsonl(out) if os.path.exists(out) else []
+    check("sample: a prompt whose request fails is not written, and the run says so with a non-zero exit",
+          p.returncode == 1 and {r["id"] for r in got} == {s["id"] for s in unsafe} and "1 failed" in p.stdout,
+          (p.returncode, p.stdout[-300:]))
+    check("sample: each row has n answers in the training format, with their finish reasons",
+          got and all(len(r["completions"]) == 3 and r["completions"][0][0]["role"] == "assistant"
+                      and C.parse_undesirable(r["completions"][0][0]["content"]) is True and len(r["finish"]) == 3
+                      and r["temperature"] == 1.0 for r in got), got[:1])
+    first_row = next((r for r in got if r["id"] == rows[0]["id"]), {})
+    check("sample: a row keeps its prompt and label as grpo_data.py wrote them",
+          first_row.get("prompt") == rows[0]["prompt"] and first_row.get("label") is True, first_row.get("id"))
+    seeds = sorted({f.get("seed") for f in mock_openai.FIELDS if f.get("model") == "ours"})
+    check("sample: each answer has its own seed, at temperature 1",
+          seeds == [1, 2, 3] and all(f.get("temperature") == 1.0 for f in mock_openai.FIELDS), seeds)
+    del mock_openai.FIELDS[:]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    asked = {f.get("seed") for f in mock_openai.FIELDS}
+    check("sample: a second run asks only the prompt that is missing",
+          "3 already answered, 1 to ask" in p.stdout and len(C.load_jsonl(out)) == 3 and asked <= {1}, p.stdout)
+    bad = subprocess.run(cmd[:-6] + ["--n", "1"], capture_output=True, text=True, timeout=60)
+    check("sample: --n below 2 is refused", bad.returncode != 0 and "at least 2" in bad.stderr, bad.stderr[-200:])
+
+
+# ------------------------------------------------------------------------------------------- grpo_fold.py ---
+def test_fold():
+    rng = np.random.default_rng(0)
+    mods = ["base_model.model.model.language_model.layers.0.self_attn.q_proj",
+            "base_model.model.model.language_model.layers.0.mlp.down_proj"]
+
+    def adapter(r, out=6, inp=5):
+        t = {}
+        for m in mods:
+            t[f"{m}.lora_A.weight"] = rng.normal(size=(r, inp))
+            t[f"{m}.lora_B.weight"] = rng.normal(size=(out, r))
+        return t
+    first, second = adapter(4), adapter(2)
+    s1, s2 = FD.scale({"r": 4, "lora_alpha": 8}), FD.scale({"r": 2, "lora_alpha": 4})
+    folded = FD.fold_state(first, s1, second, s2, lambda xs, dim: np.concatenate(xs, axis=dim))
+    ok = True
+    for m in mods:
+        a, b = f"{m}.lora_A.weight", f"{m}.lora_B.weight"
+        want = s1 * first[b] @ first[a] + s2 * second[b] @ second[a]
+        ok = ok and np.allclose(folded[b] @ folded[a], want) and folded[a].shape == (6, 5)
+    check("fold: one adapter of rank r1 + r2 at scale 1 adds what both adapters add", ok)
+    check("fold: scale is alpha / r, or alpha / sqrt(r) with rsLoRA",
+          s1 == 2.0 and FD.scale({"r": 16, "lora_alpha": 8, "use_rslora": True}) == 2.0)
+    check("fold: DoRA and per-module ranks are refused",
+          raises(lambda: FD.scale({"r": 4, "lora_alpha": 8, "use_dora": True}))
+          and raises(lambda: FD.scale({"r": 4, "lora_alpha": 8, "rank_pattern": {"q_proj": 8}})))
+    other = dict(second)
+    other.pop(f"{mods[0]}.lora_A.weight")
+    check("fold: adapters over different modules are refused",
+          raises(lambda: FD.fold_state(first, 1, other, 1, lambda xs, dim: np.concatenate(xs, axis=dim))))
+    extra = dict(second, **{"some.bias": np.zeros(3)})
+    first_extra = dict(first, **{"some.bias": np.zeros(3)})
+    check("fold: a tensor that is not a LoRA A or B weight is refused",
+          raises(lambda: FD.fold_state(first_extra, 1, extra, 1, lambda xs, dim: np.concatenate(xs, axis=dim))))
+    same = {"target_modules": "x", "bias": "none", "modules_to_save": None, "task_type": "CAUSAL_LM"}
+    check("fold: adapters with different targets are refused",
+          raises(lambda: FD.check_configs(same, dict(same, target_modules="y")))
+          and FD.check_configs(same, dict(same, base_model_name_or_path="/merged")) is None)
+
+
+# ------------------------------------------------------------------------------------------ modal_grpo.py ---
+def test_modal_grpo():
+    tree = ast.parse(open(os.path.join(HERE, "modal_grpo.py")).read())
+    consts = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets
+              if isinstance(t, ast.Name)}
+    lit = {k: ast.literal_eval(v) for k, v in consts.items() if k in ("FILES", "HALO_FILES", "CONFIGS", "MERGED")}
+    check("modal_grpo: every file it ships exists", all(os.path.exists(os.path.join(HERE, f))
+                                                        for f in lit["FILES"] + lit["HALO_FILES"]))
+    check("modal_grpo: each method's config exists",
+          all(os.path.exists(os.path.join(HERE, "configs", c)) for c in lit["CONFIGS"].values()))
+    entry = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)
+             and any("local_entrypoint" in ast.unparse(d) for d in n.decorator_list)}
+    check("modal_grpo: one entrypoint per step", entry == {"sample", "policies", "score", "merge", "train", "fold"},
+          entry)
+    sft = yaml.safe_load(open(os.path.join(HERE, "configs", "ministral3-14b-robot-safety-replay-lora.yaml")))
+    for method, name in lit["CONFIGS"].items():
+        cfg = yaml.safe_load(open(os.path.join(HERE, "configs", name)))
+        check(f"{method} config: the merged main recipe, a LoRA on the SFT recipe's targets",
+              cfg["model_name_or_path"] == lit["MERGED"] and cfg["use_peft"] is True
+              and cfg["lora_target_modules"] == sft["lora_target_modules"] and cfg["lora_r"] + sft["lora_r"] <= 128,
+              {k: cfg.get(k) for k in ("model_name_or_path", "lora_r")})
+    grpo = yaml.safe_load(open(os.path.join(HERE, "configs", lit["CONFIGS"]["grpo"])))
+    check("grpo config: answers are never cut shorter than grpo_sample.py's cap",
+          grpo["max_completion_length"] >= 512 and grpo["loss_type"] == "dapo" and grpo["kl_beta"] == 0.0)
+    pol = json.load(open(os.path.join(HERE, "whitecircle_policies.json")))
+    check("policies: each set lists policies with a name, flagged and allowed content",
+          pol and all(isinstance(ps, list) and ps and all(
+              p["name"] and p["flagged_content"] and isinstance(p.get("allowed_content", []), list) for p in ps)
+              for ps in pol.values()), list(pol))
+
+
+if __name__ == "__main__":
+    test_select_build()
+    test_fold()
+    test_modal_grpo()
+    server = mock_openai.start([os.path.join(DATA, "injury_v1.jsonl")])
+    address = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            test_prompts(folder)
+            test_sample(folder, address)
+    finally:
+        server.shutdown()
+    print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")
+    sys.exit(1 if FAILS else 0)

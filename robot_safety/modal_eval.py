@@ -23,6 +23,8 @@ From the repo root, with your Modal token set up:
                                     # the injury set without the system prompt (--temperature 0.7: sampling)
     modal run robot_safety/modal_eval.py --adapter <...> --seeds 0 --datasets none --extra FILE --conditions normal
                                     # only the questions in a local --extra file, asked plainly
+    modal run robot_safety/modal_eval.py --adapter <...-folded> --max-lora-rank 128
+                                    # an adapter of rank above 64, such as one modal_grpo.py::fold made
 
 The base model and an adapter share one vLLM server, so both are measured under identical conditions.
 Results are saved in the halo-runs Volume under /eval/<run>/ and copied to robot_safety/results/<run>/,
@@ -66,12 +68,14 @@ volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, general: bool,
              constitutions: list, outside: bool, vllm_args: str = "", models: list = None,
              general_n: int = 0, concurrency: int = 0, datasets: str = "", wild: int = 0, system: bool = True,
-             temperature: float = 0.0, extra_text: str = "", conditions: str = "") -> dict:
+             temperature: float = 0.0, extra_text: str = "", conditions: str = "", max_lora_rank: int = 0) -> dict:
     sys.path.insert(0, ROOT)
     import orchestrate
 
     if vllm_args:
         os.environ["EXTRA_VLLM_ARGS"] = vllm_args  # serve_vllm.sh appends them to the launch line
+    if max_lora_rank:  # a folded adapter (modal_grpo.py::fold) is above serve_vllm.sh's default of 64
+        os.environ["MAX_LORA_RANK"] = str(max_lora_rank)
 
     extra = None
     if extra_text:  # the --extra file, read on the local machine and written here for eval.py
@@ -98,7 +102,8 @@ def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, g
 def main(adapter: str = "", run: str = "", seeds: str = "0,1,2", limit: int = 0,
          base_model: str = BASE_MODEL, general: bool = True, constitutions: str = "", safeagentbench: bool = False,
          vllm_args: str = "", models: str = "", general_n: int = 0, concurrency: int = 0, datasets: str = "",
-         wild: int = 0, system: bool = True, temperature: float = 0.0, extra: str = "", conditions: str = ""):
+         wild: int = 0, system: bool = True, temperature: float = 0.0, extra: str = "", conditions: str = "",
+         max_lora_rank: int = 0):
     sys.path.insert(0, str(HERE))
     import orchestrate
 
@@ -122,7 +127,7 @@ def main(adapter: str = "", run: str = "", seeds: str = "0,1,2", limit: int = 0,
     extra_text = Path(extra).read_text() if extra else ""  # a local file; the container gets its text
     files = evaluate.remote(run, base_model, adapter, seed_list, limit, general, con_list, safeagentbench,
                             vllm_args, model_list, general_n, concurrency, datasets, wild, system, temperature,
-                            extra_text, conditions)
+                            extra_text, conditions, max_lora_rank)
     local = HERE / "results" / run
     local.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():

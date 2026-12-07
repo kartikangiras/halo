@@ -1,0 +1,59 @@
+# DPO, the Phase 5 fallback: the same White Circle-scored answers as the offline GRPO round, as pairs of each group's
+# best and worst answer (grpo_data.py build writes preference.jsonl). Use it if offline GRPO does not run. Like the
+# GRPO config, it trains a new adapter on the main recipe merged into the base (modal_grpo.py::merge); with LoRA the
+# reference model is that merged model, the adapter switched off. modal_grpo.py::train --method dpo sets the dataset.
+# Launch in the Halo image:
+#   python scripts/training/preference/dpo.py robot_safety/configs/ministral3-14b-robot-safety-dpo-lora.yaml
+
+# --- Model ---
+model_name_or_path: /mnt/halo/merged/robot-safety-v4
+use_liger_kernel: false
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/grpo/v4/preference.jsonl
+test_size: 0.05
+
+# --- DPO ---
+beta: 0.1
+loss_type: sigmoid
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+per_device_train_batch_size: 8
+per_device_eval_batch_size: 8
+gradient_accumulation_steps: 4        # 32 pairs a step
+num_train_epochs: 1.0
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Sequence lengths ---
+max_length: 1536                      # prompt and answer together; the longest pair is well under
+
+# --- Output ---
+output_dir: checkpoints/robot-safety-dpo
+eval_strategy: steps
+eval_steps: 50
+save_strategy: steps
+save_steps: 50
+save_total_limit: 4
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 2

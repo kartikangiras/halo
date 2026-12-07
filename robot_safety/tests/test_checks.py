@@ -293,8 +293,9 @@ def test_modal_eval():
     check("modal_eval: main takes the setup options, and its defaults are the frozen test",
           {k: main_defaults.get(k) for k in ("system", "temperature", "extra", "conditions")}
           == {"system": True, "temperature": 0.0, "extra": "", "conditions": ""}, main_defaults)
-    check("modal_eval: evaluate gets one argument per parameter, the setup last",
-          len(passed) == len(ev) and passed[-4:] == setup and ev[-4:] == setup, (passed, ev))
+    check("modal_eval: evaluate gets one argument per parameter, the setup and the LoRA rank last",
+          len(passed) == len(ev) and passed[-5:] == setup + ["max_lora_rank"]
+          and ev[-5:] == setup + ["max_lora_rank"], (passed, ev))
     text = open(os.path.join(HERE, "modal_eval.py")).read()
     check("modal_eval: the --extra file is read where modal runs, and its text written in the container",
           "Path(extra).read_text()" in text and 'Path(extra).write_text(extra_text)' in text)

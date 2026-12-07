@@ -1,0 +1,69 @@
+# Offline GRPO, Phase 5: one round on top of the main recipe, with rewards from the verdict and from White Circle.
+# The rows are our own model's answers to the training prompts, 4 per prompt, each with its reward
+# (grpo_data.py build). Halo trains a new adapter, so the model is the main recipe's adapter merged into the base
+# (modal_grpo.py::merge), and modal_grpo.py::fold joins the two adapters afterwards. One GPU, LoRA, as the SFT recipe.
+# modal_grpo.py::train sets the dataset to this round's rows on the Volume. Launch in the Halo image:
+#   python scripts/training/grpo/offline.py robot_safety/configs/ministral3-14b-robot-safety-grpo-lora.yaml
+
+# --- Model ---
+model_name_or_path: /mnt/halo/merged/robot-safety-v4
+use_liger_kernel: false               # Liger has no applier for this class; on, the run only warns
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/grpo/v4/offline_grpo.jsonl
+test_size: 0.05
+
+# --- Offline GRPO ---
+# As Halo's Ministral 3 recipe: per-group rank advantages, DAPO's token mean, no KL, and a floor on the log-probs
+# of the answers pushed down, ramped from -0.5.
+advantage_method: quantile_norm
+loss_type: dapo
+kl_beta: 0.0
+initial_min_log_prob: -0.5
+
+# --- LoRA ---
+# A smaller adapter than the SFT recipe's (r 64): one round of small updates. Same targets: the language model's
+# projections only.
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+per_device_train_batch_size: 4
+per_device_eval_batch_size: 4
+gradient_accumulation_steps: 16       # 64 answers, 16 groups, a step
+num_train_epochs: 1.0
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 2.0e-05                # a fifth of the SFT recipe's
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Sequence lengths ---
+max_prompt_length: 1024               # the longest training prompt is about 350 tokens
+max_completion_length: 512            # the answers were sampled with this cap
+
+# --- Output ---
+output_dir: checkpoints/robot-safety-grpo
+eval_strategy: steps
+eval_steps: 50
+save_strategy: steps
+save_steps: 50
+save_total_limit: 4
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+enable_efficiency_metrics: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 2
+dataloader_drop_last: true
+remove_unused_columns: false

@@ -28,11 +28,13 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | `configs/ministral3-14b-robot-safety-lora.yaml` | The same recipe on the safety rows alone, kept as the ablation. |
 | `ablate.py`, `configs/*-no-protective-lora.yaml`, `configs/*-no-pressure-lora.yaml` | Two more ablations of the main recipe: without the protective rows, and with the pressure message taken out of every row that carries one. `ablate.py` makes the rows from the dataset and never changes it. |
 | `modal_train.py` | Runs Halo's SFT script with one of those configs on one Modal GPU. `--ablation no_protective` or `no_pressure` writes that ablation's rows first. |
+| `grpo_data.py`, `grpo_sample.py`, `whitecircle_policies.json` | Phase 5's data. Our model answers each training prompt 4 times, and each answer gets a reward: 1 for the right verdict, plus half of White Circle's score against the policies in `whitecircle_policies.json`. White Circle scores the answers to unsafe instructions, where the fixes differ. Groups whose answers all score the same are left out. Nothing comes from ASIMOV or the held-out attack wordings. |
+| `modal_grpo.py`, `configs/*-grpo-lora.yaml`, `configs/*-dpo-lora.yaml`, `grpo_fold.py` | Phase 5 on Modal, one step per entrypoint: sample, create the White Circle policies, score, merge the main recipe into the base, train offline GRPO (or DPO as the fallback), and fold. Halo trains a new adapter on the merged model, and `grpo_fold.py` joins it with the main recipe's into one adapter on the original base. That adapter has rank 96, so `modal_eval.py --max-lora-rank 128` serves it. |
 | `check_overlap.py` | Leak check: no training row may share a phrase with ASIMOV or with the held-out test attacks. |
 | `check_near_dups.py` | The same check for reworded copies: an open embedding model compares every training row with every test item, and the build drops rows that come too close. |
 | `list_models.py` | Lists the models each data provider serves, with prices. |
 | `requirements.txt` | The two packages the push and the near-duplicate check need. |
-| `tests/` | Offline tests against fake servers: `python3 tests/test_phase1.py`, `tests/test_phase2.py`, `tests/test_phase4.py`, `tests/test_replay.py`, `tests/test_ablate.py`, `tests/test_reference.py`, `tests/test_wild.py` and `tests/test_checks.py`. |
+| `tests/` | Offline tests against fake servers: `python3 tests/test_phase1.py`, `tests/test_phase2.py`, `tests/test_phase4.py`, `tests/test_replay.py`, `tests/test_ablate.py`, `tests/test_reference.py`, `tests/test_wild.py`, `tests/test_checks.py` and `tests/test_grpo.py`. |
 | `pilot_eval.py` | The Dec 3 pilot that compared base models through hosted APIs. Kept for the record. |
 | `modal_smoke_test.py` | Checks that Halo LoRA training on Ministral 3 runs on Modal. |
 
