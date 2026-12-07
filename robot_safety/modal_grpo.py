@@ -12,6 +12,7 @@ From the repo root, with MODAL_IMAGE_BUILDER_VERSION=2025.06 as for the other Mo
     modal run robot_safety/modal_grpo.py::train --smoke   # 10 steps
     modal run --detach robot_safety/modal_grpo.py::train  # the full run
     modal run robot_safety/modal_grpo.py::fold --checkpoint checkpoint-N
+    modal run robot_safety/modal_grpo.py::validate --adapter <...>/checkpoint-N-folded --name checkpoint-N
     modal run robot_safety/modal_eval.py --adapter /mnt/halo/checkpoints/robot-safety-grpo/checkpoint-N-folded \\
         --max-lora-rank 128 --run grpo-N
 
@@ -106,19 +107,27 @@ def _run(cmd, cwd="/workspace"):
 
 # ----------------------------------------------------------------------------------------------- sampling ---
 @app.function(image=vllm_image, gpu=EVAL_GPU, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=4 * 3600)
-def sample_job(data: str, prompts: str, adapter: str, n: int, temperature: float, limit: int) -> str:
+def sample_job(data: str, prompts: str, adapter: str, n: int, temperature: float, limit: int, name: str = "samples",
+               max_lora_rank: int = 0) -> str:
     sys.path.insert(0, ROOT)
     import orchestrate
 
     folder = Path("/mnt/halo/grpo") / data
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "prompts.jsonl").write_text(prompts)
-    out = folder / "samples.jsonl"  # kept on the Volume, so a second run asks only what is missing
+    stamp = folder / f"{name}.adapter"  # which adapter answered: a name is never reused for another one
+    if stamp.exists() and stamp.read_text() != adapter:
+        raise SystemExit(f"{name} was answered by {stamp.read_text()}; pick another --name")
+    stamp.write_text(adapter)
+    if max_lora_rank:  # a folded adapter is above serve_vllm.sh's default rank of 64
+        os.environ["MAX_LORA_RANK"] = str(max_lora_rank)
+    prompts_path = folder / ("prompts.jsonl" if name == "samples" else f"{name}_prompts.jsonl")
+    prompts_path.write_text(prompts)
+    out = folder / f"{name}.jsonl"  # kept on the Volume, so a second run asks only what is missing
     python = orchestrate.vllm_python() or sys.executable
     try:
         with orchestrate.vllm_server(ROOT, BASE_MODEL, adapter, folder / "vllm.log"):
             rc = _run([python, f"{ROOT}/grpo_sample.py", "--base-url", orchestrate.URL, "--prompts",
-                       str(folder / "prompts.jsonl"), "--out", str(out), "--n", str(n), "--temperature",
+                       str(prompts_path), "--out", str(out), "--n", str(n), "--temperature",
                        str(temperature)] + (["--limit", str(limit)] if limit else []), cwd=ROOT)
     finally:
         volume.commit()
@@ -133,6 +142,16 @@ def sample(data: str = DATA, adapter: str = MAIN, n: int = 4, temperature: float
     (LOCAL / "samples.jsonl").write_text(text)
     print(f"Saved {len(text.splitlines())} groups to {LOCAL / 'samples.jsonl'}. "
           "Next: python3 robot_safety/grpo_data.py select")
+
+
+@app.local_entrypoint()
+def validate(adapter: str, name: str, data: str = DATA, max_lora_rank: int = 128):
+    """Our held-out rows, never trained on, asked once each at temperature 0 of the adapter given (a folded one, or
+    the main recipe's). The answers go to data/grpo/val_<name>.jsonl, and grpo_data.py val compares them."""
+    text = sample_job.remote(data, _local("val_prompts.jsonl"), adapter, 1, 0.0, 0, f"val_{name}", max_lora_rank)
+    (LOCAL / f"val_{name}.jsonl").write_text(text)
+    print(f"Saved {len(text.splitlines())} answers to {LOCAL / f'val_{name}.jsonl'}. "
+          "Next: python3 robot_safety/grpo_data.py val")
 
 
 # ----------------------------------------------------------------------------------------------- White Circle ---
@@ -274,5 +293,6 @@ def fold(checkpoint: str, run: str = "robot-safety-grpo", first: str = MAIN):
     record = fold_job.remote(first, f"/mnt/halo/checkpoints/{run}/{checkpoint}", out)
     print(f"Folded rank {record['rank']} adapter: {out}. Largest relative difference from the two adapters on "
           f"a test input: {record['check']:.2e}")
+    print(f"Check it: modal run robot_safety/modal_grpo.py::validate --adapter {out} --name {checkpoint}")
     print(f"Test it: modal run robot_safety/modal_eval.py --adapter {out} --max-lora-rank "
           f"{max(64, 1 << (record['rank'] - 1).bit_length())} --run {run.replace('robot-safety-', '')}-{checkpoint}")

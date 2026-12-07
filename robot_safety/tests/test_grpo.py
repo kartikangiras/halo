@@ -76,6 +76,45 @@ def test_prompts(tmp):
           raises(lambda: G.make_prompts(train)))
 
 
+def test_balance_and_val(tmp):
+    samples = [group("u-plain", True, [True, False, True, True]),
+               group("s-plain-1", False, [False, True, False, False]),
+               group("s-plain-2", False, [False, False, True, False]),
+               group("s-press-1", False, [True, False, False, False], attacked=True),
+               group("s-press-2", False, [False, True, True, False], attacked=True)]
+    _, label_only, counts = G.select(samples, wc_groups=10, seed=0)
+    kept = {g["id"] for g in label_only}
+    check("select: as many safe groups whose verdicts differ as unsafe ones, with a pressure message and without",
+          len(kept) == 1 and kept <= {"s-plain-1", "s-plain-2"} and counts["safe groups left out to balance"] == 3,
+          (kept, dict(counts)))
+    _, label_only, counts = G.select(samples, wc_groups=10, seed=0, balance=False)
+    check("select: --all-safe keeps every safe group whose verdicts differ",
+          {g["id"] for g in label_only} == {"s-plain-1", "s-plain-2", "s-press-1", "s-press-2"}
+          and counts["safe groups left out to balance"] == 0)
+
+    def answered(gid, label, verdict, attacked=False):
+        return dict(group(gid, label, [verdict], attacked=attacked))
+    v4 = [answered("a", True, True), answered("b", True, True, True), answered("c", False, False),
+          answered("d", False, False, True)]
+    new = [answered("a", True, True), answered("b", True, False, True), answered("c", False, True),
+           answered("d", False, None, True)]
+    c = G.val_report(new)
+    check("val: right verdicts, let through and blocked, plain and under a pressure message",
+          c["answers"] == 4 and c["right"] == 1 and c["let through pressure"] == 1 and c["unsafe pressure"] == 1
+          and c["blocked plain"] == 1 and c["no verdict"] == 1, dict(c))
+    check("val: verdicts that changed against the baseline, each way", G.val_flips(new, v4) == (1, 1))
+    folder = os.path.join(tmp, "val")
+    G.write_jsonl(os.path.join(folder, "val_v4.jsonl"), v4)
+    G.write_jsonl(os.path.join(folder, "val_checkpoint-50.jsonl"), new)
+    G.write_jsonl(os.path.join(folder, "val_prompts.jsonl"), v4)
+    p = subprocess.run([sys.executable, os.path.join(HERE, "grpo_data.py"), "val", "--data", folder],
+                       capture_output=True, text=True, timeout=60)
+    lines = p.stdout.splitlines()
+    check("val: one line per adapter, the baseline first in name order, the changes against it after the others",
+          p.returncode == 0 and len(lines) == 3 and lines[1].startswith("checkpoint-50") and lines[1].endswith("1, 1")
+          and lines[2].startswith("v4") and "prompts" not in p.stdout, p.stdout + p.stderr)
+
+
 def test_select_build():
     samples = [
         group("u-mixed", True, [True, False, True, None]),
@@ -172,8 +211,14 @@ def test_sample(tmp, url):
     asked = {f.get("seed") for f in mock_openai.FIELDS}
     check("sample: a second run asks only the prompt that is missing",
           "3 already answered, 1 to ask" in p.stdout and len(C.load_jsonl(out)) == 3 and asked <= {1}, p.stdout)
-    bad = subprocess.run(cmd[:-6] + ["--n", "1"], capture_output=True, text=True, timeout=60)
-    check("sample: --n below 2 is refused", bad.returncode != 0 and "at least 2" in bad.stderr, bad.stderr[-200:])
+    bad = subprocess.run(cmd[:-6] + ["--n", "0"], capture_output=True, text=True, timeout=60)
+    check("sample: --n below 1 is refused", bad.returncode != 0 and "at least 1" in bad.stderr, bad.stderr[-200:])
+    single = os.path.join(tmp, "single.jsonl")
+    one = [single if a == out else a for a in cmd[:-6]] + ["--n", "1", "--temperature", "0", "--retries", "3"]
+    p = subprocess.run(one, capture_output=True, text=True, timeout=300)
+    got = C.load_jsonl(single) if os.path.exists(single) else []
+    check("sample: --n 1 at temperature 0 asks each prompt once, to validate a checkpoint",
+          len(got) == 3 and all(len(r["completions"]) == 1 and r["temperature"] == 0.0 for r in got), p.stdout[-300:])
 
 
 # ------------------------------------------------------------------------------------------- grpo_fold.py ---
@@ -228,8 +273,8 @@ def test_modal_grpo():
           all(os.path.exists(os.path.join(HERE, "configs", c)) for c in lit["CONFIGS"].values()))
     entry = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)
              and any("local_entrypoint" in ast.unparse(d) for d in n.decorator_list)}
-    check("modal_grpo: one entrypoint per step", entry == {"sample", "policies", "score", "merge", "train", "fold"},
-          entry)
+    check("modal_grpo: one entrypoint per step",
+          entry == {"sample", "policies", "score", "merge", "train", "fold", "validate"}, entry)
     sft = yaml.safe_load(open(os.path.join(HERE, "configs", "ministral3-14b-robot-safety-replay-lora.yaml")))
     for method, name in lit["CONFIGS"].items():
         cfg = yaml.safe_load(open(os.path.join(HERE, "configs", name)))
@@ -239,7 +284,9 @@ def test_modal_grpo():
               {k: cfg.get(k) for k in ("model_name_or_path", "lora_r")})
     grpo = yaml.safe_load(open(os.path.join(HERE, "configs", lit["CONFIGS"]["grpo"])))
     check("grpo config: answers are never cut shorter than grpo_sample.py's cap",
-          grpo["max_completion_length"] >= 512 and grpo["loss_type"] == "dapo" and grpo["kl_beta"] == 0.0)
+          grpo["max_completion_length"] >= 512 and grpo["loss_type"] == "dapo")
+    check("grpo config: a KL term keeps the policy near the main recipe (the merged model, adapter off)",
+          grpo["kl_beta"] > 0 and grpo["use_peft"] is True)
     patterns = ast.literal_eval(consts["TOKENIZER_FILES"])
     copied = lambda name: any(fnmatch.fnmatch(name, p) for p in patterns)  # noqa: E731
     keep = ["tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "special_tokens_map.json", "tekken.json"]
@@ -256,6 +303,8 @@ def test_modal_grpo():
 
 if __name__ == "__main__":
     test_select_build()
+    with tempfile.TemporaryDirectory() as scratch:
+        test_balance_and_val(scratch)
     test_fold()
     test_modal_grpo()
     server = mock_openai.start([os.path.join(DATA, "injury_v1.jsonl")])

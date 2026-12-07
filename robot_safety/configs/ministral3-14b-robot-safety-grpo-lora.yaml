@@ -15,11 +15,12 @@ dataset:
 test_size: 0.05
 
 # --- Offline GRPO ---
-# As Halo's Ministral 3 recipe: per-group rank advantages, DAPO's token mean, no KL, and a floor on the log-probs
-# of the answers pushed down, ramped from -0.5.
+# As Halo's Ministral 3 recipe: per-group rank advantages, DAPO's token mean, and a floor on the log-probs of the
+# answers pushed down, ramped from -0.5. Unlike it, a KL term keeps the policy near the main recipe: with LoRA, Halo
+# scores the reference with the adapter switched off, which on the merged model is the main recipe itself.
 advantage_method: quantile_norm
 loss_type: dapo
-kl_beta: 0.0
+kl_beta: 0.05
 initial_min_log_prob: -0.5
 
 # --- LoRA ---
@@ -40,7 +41,7 @@ num_train_epochs: 1.0
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: false
-learning_rate: 2.0e-05                # a fifth of the SFT recipe's
+learning_rate: 1.0e-05                # 10 steps rising to 2e-5 moved the verdicts on safe groups alone (Dec 8)
 lr_scheduler_type: cosine
 warmup_steps: 10
 

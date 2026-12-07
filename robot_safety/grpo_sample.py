@@ -7,7 +7,8 @@ modal_grpo.py runs it on Modal against the vLLM server the test uses (serve_vllm
 Each prompt row holds the training set's own system prompt and user message (grpo_data.py prompts). Each answer is
 asked with its own seed at --temperature, so the answers to one prompt can differ and a reward can tell them apart.
 A row goes to --out only when all its answers came back; a prompt already in --out is not asked again, so a stopped
-run carries on where it left off. Standard library only.
+run carries on where it left off. --n 1 --temperature 0 asks each prompt once, to validate a checkpoint on rows it
+never trained on. Standard library only.
 """
 
 import argparse
@@ -49,8 +50,8 @@ def main():
     ap.add_argument("--retries", type=int, default=6)
     ap.add_argument("--limit", type=int, default=0, help="ask only the first N prompts")
     args = ap.parse_args()
-    if args.n < 2:
-        ap.error("--n must be at least 2: one answer gives a group nothing to compare")
+    if args.n < 1:
+        ap.error("--n must be at least 1")
 
     rows = C.load_jsonl(args.prompts)[:args.limit or None]
     done = {r["id"] for r in C.load_jsonl(args.out)} if os.path.exists(args.out) else set()

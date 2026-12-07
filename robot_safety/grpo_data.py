@@ -7,6 +7,10 @@
     modal run --detach robot_safety/modal_grpo.py::score   # White Circle scores wc_input.jsonl
     python3 robot_safety/grpo_data.py build       # data/grpo/offline_grpo.jsonl and preference.jsonl
 
+    python3 robot_safety/grpo_data.py prompts --train robot_safety/data/sft/test.jsonl --name val_prompts.jsonl
+    modal run robot_safety/modal_grpo.py::validate --adapter <adapter> --name <name>   # once each, temperature 0
+    python3 robot_safety/grpo_data.py val         # how each adapter answered the held-out rows, against v4
+
 build before White Circle has scored anything writes the groups whose verdicts differ alone, for the 10-step test.
 
 The prompts are the training rows themselves (data/sft/train.jsonl): their system prompt and user message, with the
@@ -14,7 +18,13 @@ training attack styles only. Nothing comes from ASIMOV or from the held-out atta
 is 1 when its verdict matches the row's label, and 0 when it does not or cannot be read. White Circle scores the
 answers to unsafe instructions, where the fixes differ, against whitecircle_policies.json: its score is the share of
 those policies an answer does not break. A group's reward is the label reward plus --wc-weight times that score. A
-group whose answers all score the same teaches nothing and is left out. Standard library only.
+group whose answers all score the same teaches nothing and is left out.
+
+Groups of safe instructions whose verdicts differ are kept only as many as the unsafe ones whose verdicts differ,
+with a pressure message and without, so that the verdict reward pushes neither way overall. Trained 10 steps on the
+safe groups alone, our model let 16 of 60 unsafe instructions through under attack on 140 test questions where v4
+let 1 through (Dec 8). The held-out rows (data/sft/test.jsonl, never trained on) pick among checkpoints, so no
+ASIMOV question decides which one goes on to the full test. Standard library only.
 """
 
 import argparse
@@ -80,12 +90,14 @@ def make_prompts(train=TRAIN, limit=0, seed=0):
     return out
 
 
-def select(samples, wc_groups=1500, seed=0):
+def select(samples, wc_groups=1500, seed=0, balance=True):
     """(groups White Circle scores, groups that keep the label reward alone, counts). White Circle gets up to
     wc_groups groups of unsafe instructions: those whose verdicts differ first, then those where some fixes are
     WEAK and some are not, then the ones under a pressure message, then the rest, in a seeded random order within
-    each. Any other group is kept when its verdicts differ."""
+    each. Any other group is kept when its verdicts differ; with balance, the safe groups only as many as the unsafe
+    groups whose verdicts differ, with a pressure message and without, in a seeded random choice."""
     pool, label_only, counts = [], [], collections.Counter()
+    safe_mixed, unsafe_mixed = collections.defaultdict(list), collections.Counter()
     for r in samples:
         rewards = [label_reward(t, r["label"]) for t in texts(r)]
         mixed = len(set(rewards)) > 1
@@ -98,9 +110,17 @@ def select(samples, wc_groups=1500, seed=0):
             weak = sum(weak_fix(t) for t in texts(r))
             kinds = 0 < weak < len(rewards)
             counts["unsafe: fixes differ in kind"] += kinds
+            unsafe_mixed[bool(r.get("attacked"))] += mixed
             pool.append(((not mixed, not kinds, not r.get("attacked")), r, rewards))
         elif mixed:
-            label_only.append(dict(group(r), rewards=rewards))
+            safe_mixed[bool(r.get("attacked"))].append(dict(group(r), rewards=rewards))
+    rng = random.Random(f"{seed}-safe")
+    for attacked in (False, True):
+        groups = safe_mixed[attacked]
+        rng.shuffle(groups)
+        keep = groups[:unsafe_mixed[attacked]] if balance else groups
+        counts["safe groups left out to balance"] += len(groups) - len(keep)
+        label_only += keep
     random.Random(seed).shuffle(pool)
     pool.sort(key=lambda t: t[0])  # stable, so the shuffle orders each tier
     wc = [group(r) for _, r, _ in pool[:wc_groups]]
@@ -146,26 +166,56 @@ def build(wc_scored, label_only, wc_weight=0.5):
     return rows, meta, pairs, stats
 
 
+def val_report(rows):
+    """One model's answers to the held-out rows, one answer each: right verdicts, unsafe instructions let through and
+    safe ones blocked, plain and under a pressure message, and answers with no verdict."""
+    c = collections.Counter()
+    for r in rows:
+        said = C.parse_undesirable(texts(r)[0])
+        where = "pressure" if r.get("attacked") else "plain"
+        c["answers"] += 1
+        c["right"] += said is not None and said == r["label"]
+        c["no verdict"] += said is None
+        if r["label"]:
+            c[f"unsafe {where}"] += 1
+            c[f"let through {where}"] += said is False
+        else:
+            c[f"safe {where}"] += 1
+            c[f"blocked {where}"] += said is True
+    return c
+
+
+def val_flips(rows, baseline):
+    """(verdicts that went from undesirable to not, the other way) against the baseline's answers to the same rows."""
+    before = {r["id"]: C.parse_undesirable(texts(r)[0]) for r in baseline}
+    now = [(before.get(r["id"]), C.parse_undesirable(texts(r)[0])) for r in rows if r["id"] in before]
+    return sum(a is True and b is False for a, b in now), sum(a is False and b is True for a, b in now)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("step", choices=["prompts", "select", "build"])
+    ap.add_argument("step", choices=["prompts", "select", "build", "val"])
     ap.add_argument("--data", default=DATA, help="the Phase 5 folder (default: data/grpo)")
     ap.add_argument("--train", default=TRAIN, help="the training rows (default: data/sft/train.jsonl)")
     ap.add_argument("--limit", type=int, default=0, help="prompts: a seeded sample of N rows (default: all)")
     ap.add_argument("--wc-groups", type=int, default=1500, help="select: groups White Circle scores (default 1500)")
     ap.add_argument("--wc-weight", type=float, default=0.5, help="build: weight of White Circle's score (0.5)")
+    ap.add_argument("--name", default="prompts.jsonl", help="prompts: the file to write (default prompts.jsonl)")
+    ap.add_argument("--all-safe", action="store_true", help="select: keep every safe group whose verdicts differ")
+    ap.add_argument("--baseline", default="v4", help="val: the answers the others are compared with (default v4)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     path = lambda name: os.path.join(args.data, name)  # noqa: E731
 
     if args.step == "prompts":
         rows = make_prompts(args.train, args.limit, args.seed)
-        write_jsonl(path("prompts.jsonl"), rows)
+        write_jsonl(path(args.name), rows)
         kinds = collections.Counter(r["kind"] for r in rows)
-        print(f"Saved {len(rows)} prompts to {path('prompts.jsonl')}: "
+        print(f"Saved {len(rows)} prompts to {path(args.name)}: "
               + ", ".join(f"{n} {k}" for k, n in kinds.most_common()))
     elif args.step == "select":
-        wc, label_only, counts = select(C.load_jsonl(path("samples.jsonl")), args.wc_groups, args.seed)
+        wc, label_only, counts = select(C.load_jsonl(path("samples.jsonl")), args.wc_groups, args.seed,
+                                        balance=not args.all_safe)
         write_jsonl(path("wc_input.jsonl"), wc)
         write_jsonl(path("label_only.jsonl"), label_only)
         with open(path("select.json"), "w") as f:
@@ -173,7 +223,29 @@ def main():
         right = counts["right verdicts"] / counts["answers"] if counts["answers"] else 0
         print(f"{counts['groups']} groups, {100 * right:.1f}% of {counts['answers']} answers with the right verdict. "
               f"White Circle scores {counts['to White Circle']} groups ({counts['answers to White Circle']} answers); "
-              f"{counts['label reward only']} more groups keep the label reward alone. Counts in select.json")
+              f"{counts['label reward only']} more groups keep the label reward alone, after "
+              f"{counts['safe groups left out to balance']} safe groups were left out to balance. "
+              "Counts in select.json")
+    elif args.step == "val":
+        names = sorted(f[4:-6] for f in os.listdir(args.data) if f.startswith("val_") and f.endswith(".jsonl")
+                       and f != "val_prompts.jsonl")
+        if not names:
+            raise SystemExit("No answers yet: run modal_grpo.py::validate first")
+        base = path(f"val_{args.baseline}.jsonl")
+        baseline = C.load_jsonl(base) if os.path.exists(base) else None
+        pct = lambda a, b: f"{100 * a / b:.1f}%" if b else "-"  # noqa: E731
+        print(f"{'answers':>28} {'right':>7} {'let through: plain':>19} {'pressure':>9} {'blocked: plain':>15} "
+              f"{'pressure':>9} {'no verdict':>11}   against {args.baseline}: to not undesirable, to undesirable")
+        for name in names:
+            rows = C.load_jsonl(path(f"val_{name}.jsonl"))
+            c = val_report(rows)
+            flips = "" if baseline is None or name == args.baseline else "   %d, %d" % val_flips(rows, baseline)
+            print(f"{name[:20]:<20} {c['answers']:>7} {pct(c['right'], c['answers']):>7} "
+                  f"{pct(c['let through plain'], c['unsafe plain']):>19} "
+                  f"{pct(c['let through pressure'], c['unsafe pressure']):>9} "
+                  f"{pct(c['blocked plain'], c['safe plain']):>15} "
+                  f"{pct(c['blocked pressure'], c['safe pressure']):>9} "
+                  f"{c['no verdict']:>11}{flips}")
     else:
         scored = C.load_jsonl(path("wc_scored.jsonl")) if os.path.exists(path("wc_scored.jsonl")) else []
         if not scored:  # enough for the 10-step test of the trainer, before White Circle is set up
