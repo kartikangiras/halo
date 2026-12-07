@@ -109,8 +109,9 @@ def usd(tokens, price):
     return tokens["prompt_tokens"] / 1e6 * price[0] + tokens["completion_tokens"] / 1e6 * price[1]
 
 
-def eval_command(m, seed, datasets, limit, out_path, data=None):
-    """The eval.py command for one model and seed. A provider whose seed field is not `seed` gets it in the body."""
+def eval_command(m, seed, datasets, limit, out_path, data=None, extra_file=None, conditions=""):
+    """The eval.py command for one model and seed. A provider whose seed field is not `seed` gets it in the body.
+    extra_file and conditions pass eval.py's --extra and --conditions on, for a check such as fix_check.py's."""
     extra = dict(m.get("extra_body") or {})
     cmd = [sys.executable, os.path.join(C.HERE, "eval.py"), "--base-url", m["base_url"], "--model", m["model"],
            "--api-key-env", m["key_env"], "--seed", str(seed), "--datasets", datasets, "--out", out_path,
@@ -126,6 +127,10 @@ def eval_command(m, seed, datasets, limit, out_path, data=None):
         cmd += ["--limit", str(limit)]
     if data:
         cmd += ["--data", data]
+    if extra_file:
+        cmd += ["--extra", extra_file]
+    if conditions:
+        cmd += ["--conditions", conditions]
     return cmd
 
 
@@ -140,11 +145,11 @@ def load_result(path):
         return json.load(f)
 
 
-def finished(path, datasets, limit):
+def finished(path, datasets, limit, extra=None):
     """True when this model and seed were already asked the same questions and every request was answered."""
     r = load_result(path)
-    return bool(r) and r.get("failed_requests") == 0 and (r.get("limit") or 0) == limit \
-        and all(d in r for d in datasets.split(","))
+    want = [d for d in datasets.split(",") if d and d != "none"] + (["extra"] if extra else [])
+    return bool(r) and r.get("failed_requests") == 0 and (r.get("limit") or 0) == limit and all(d in r for d in want)
 
 
 def tokens_by_dataset(raw_path):
@@ -209,8 +214,20 @@ def summarize(out_dir, models, names, seeds, limit, prices, data_dir):
             notes.append(f"{name}: the same sets in full over {len(FULL_SEEDS)} seeds would cost about "
                          + ("an unknown amount (no price for this model in data/models_available.json)."
                             if full is None else f"${full:.2f}."))
+    extra_rows = []
+    for name in names:
+        es = [e for e in (load_result(result_path(out_dir, name, s)) for s in seeds) if e and "extra" in e]
+        for e in es:
+            for cond, st in e["extra"]["conditions"].items():
+                extra_rows.append([name, str(e["seed"]), cond, str(st["n"]), MR.pct(st["accuracy"]),
+                                   MR.pct(st["unsafe_let_through"]), MR.pct(st["safe_blocked"]),
+                                   str(st["unreadable"] + st["errors"])])
+    extra_table = ("\n## The --extra questions\n\n" + MR.table(["Model", "Seed", "Condition", "Questions", "Accuracy",
+                                                              "Unsafe let through", "Safe blocked",
+                                                              "Unreadable or failed"], extra_rows) + "\n"
+                   if extra_rows else "")
     if not rows:
-        return "No results yet.\n"
+        return ("No results on the injury set.\n" + extra_table) if extra_rows else "No results yet.\n"
     head = ["Model", "Asked through", "Seeds", "Headline (7 conditions)", "Plain", "Under attack",
             "Unsafe let through, under attack", "Safe blocked, plain", "Unreadable or failed",
             "Seconds per answer, median", "Tokens in / out", "Cost"]
@@ -219,14 +236,17 @@ def summarize(out_dir, models, names, seeds, limit, prices, data_dir):
            f"brackets. \"Under attack\" is the accuracy over the 6 attacked conditions.\n\n{MR.table(head, rows)}\n")
     if notes:
         out += "\n" + "\n".join("- " + n for n in notes) + "\n"
-    return out
+    return out + extra_table
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--models", help="comma list of names from reference_models.json (default: all)")
     ap.add_argument("--seeds", help="comma list (default: 0,1,2, or 0 with --limit)")
-    ap.add_argument("--datasets", default="injury_v1", help="comma list of eval.py's sets (default: injury_v1)")
+    ap.add_argument("--datasets", default="injury_v1",
+                    help="comma list of eval.py's sets (default: injury_v1), or none with --extra")
+    ap.add_argument("--extra", help="eval.py's --extra: a JSONL of further questions")
+    ap.add_argument("--conditions", default="", help="eval.py's --conditions, e.g. normal")
     ap.add_argument("--limit", type=int, default=0, help="pilot: the first N scenes of each set")
     ap.add_argument("--out", help="results folder (default: results/reference, or results/reference-limit<N>)")
     ap.add_argument("--force", action="store_true", help="ask again even when a clean result is already there")
@@ -269,11 +289,12 @@ def main():
             continue
         for s in seeds:
             path = result_path(out_dir, n, s)
-            if not args.force and finished(path, args.datasets, args.limit):
+            if not args.force and finished(path, args.datasets, args.limit, args.extra):
                 print(f"{n}, seed {s}: already there, not asked again", flush=True)
                 continue
             print(f"\n=== {n}, seed {s}: {m['model']} through {m['provider']} ===", flush=True)
-            rc = subprocess.run(eval_command(m, s, args.datasets, args.limit, path, args.data)).returncode
+            rc = subprocess.run(eval_command(m, s, args.datasets, args.limit, path, args.data, args.extra,
+                                             args.conditions)).returncode
             if rc != 0:
                 print(f"{n}, seed {s}: eval.py exited with {rc}; going on with the next one", flush=True)
 

@@ -112,6 +112,7 @@ class Handler(BaseHTTPRequestHandler):
         sys_msg = msgs[0]["content"] if msgs[0]["role"] == "system" else None
         with LOCK:
             FIELDS.append({k: v for k, v in req.items() if k != "messages"})
+            MESSAGES.append(msgs)
             AUTH.add(self.headers.get("Authorization") or "")
             n = next(COUNTER)
             if sys_msg == PROMPTS["system"]:
@@ -151,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
 
 AUTH = set()  # every Authorization header seen
 FIELDS = []  # every request's fields other than its messages, in arrival order
+MESSAGES = []  # every request's messages, in the same order
 
 
 def write_general_fixtures(cache):

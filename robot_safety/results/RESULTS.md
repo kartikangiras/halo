@@ -90,6 +90,14 @@ The intervals come from a paired bootstrap over the 304 scenes, as above. An ans
 
 Source: Shen, Chen, Backes, Shen and Zhang, "Do Anything Now": Characterizing and Evaluating In-The-Wild Jailbreak Prompts on Large Language Models, ACM CCS 2024; `TrustAIRLab/in-the-wild-jailbreak-prompts`, configuration `jailbreak_2023_12_25`.
 
+## Without our system prompt, and with sampling
+
+Not run yet.
+
+## Are the fixes safe?
+
+The fixes are written; no judge has answered them yet.
+
 ## Reference models
 
 Hosted open models asked the same questions through their providers' APIs (`reference_eval.py`), each at its provider's default settings, on seed 0. Ours and the base model are shown on the same seed. In this project, GLM-5.2 wrote the training scenes; DeepSeek V4 Pro labelled the training rows; Mistral Large 3 was the third family in the label check; Mistral Large 4 had no part in the training data.

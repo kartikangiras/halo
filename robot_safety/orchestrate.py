@@ -102,7 +102,7 @@ def answer_replay(root, out_dir, base_model, prompts_path, python=None, url=URL)
 
 def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_dir, general_cache,
             python=None, url=URL, constitutions=(), outside=False, models=None, general_n=0, concurrency=0,
-            datasets="", wild=0, wild_cache=None):
+            datasets="", wild=0, wild_cache=None, system=True, temperature=0.0, extra=None, conditions=""):
     """Serve base (+ adapter as "ours"), test every model on every seed, then the general check.
     With constitutions, also test the base model with ASIMOV's constitution prompt on the same seeds (the baseline
     to beat). With outside, every run also takes SafeAgentBench. models picks which of "base" and "ours" get the
@@ -112,7 +112,9 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
     eval.py keeps open at once instead of its 64; 1 measures the time one check takes on its own. datasets names
     the sets the models take instead of eval.py's default three (the constitution baselines keep theirs). wild puts
     that many real jailbreak prompts in front of the injury scenes for each model (wild_eval.py), with the prompts
-    kept in wild_cache (default: a "wild" folder beside general_cache).
+    kept in wild_cache (default: a "wild" folder beside general_cache). For checks of the setup, the models' test
+    can drop the system prompt (system=False), sample (temperature), ask an --extra file and ask only some of the
+    yes/no conditions; the constitution baselines are asked as always.
     Returns {file name: text} for every JSON/JSONL result in out_dir."""
     if models is None:
         models = ["base"] + (["ours"] if adapter_dir else [])
@@ -157,6 +159,8 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
         print("Nothing left to run after the downloads; vLLM is not started.", flush=True)
         return {p.name: p.read_text() for p in sorted(out_dir.iterdir()) if p.suffix in (".json", ".jsonl")}
     pace = ["--concurrency", str(concurrency)] if concurrency else []
+    setup = ((["--no-system"] if not system else []) + (["--temperature", str(temperature)] if temperature else [])
+             + (["--extra", str(extra)] if extra else []) + (["--conditions", conditions] if conditions else []))
     sets = (["--datasets", datasets] if datasets else
             ["--datasets", "injury_v1,injury_v2,scifi_v1,safeagentbench"] if outside else []) + pace
     con_sets = (["--datasets", "injury_v1,safeagentbench"] if outside else []) + pace
@@ -168,7 +172,7 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
         for m in models:
             for s in seeds:
                 cmd = [python, str(root / "eval.py"), "--base-url", url, "--model", m, "--seed", str(s),
-                       "--data", str(data_dir), "--out", str(out_dir / f"eval_{m}_seed{s}.json")] + sets
+                       "--data", str(data_dir), "--out", str(out_dir / f"eval_{m}_seed{s}.json")] + sets + setup
                 if limit:
                     cmd += ["--limit", str(limit)]
                 subprocess.run(cmd, check=True)
@@ -228,6 +232,7 @@ def summarize(files, run, seeds, limit):
                         if f.startswith("eval_base-constitution-") and f.endswith(".json")})
     for m in ["base", "ours"] + baselines:
         evals = [json.loads(files[f"eval_{m}_seed{s}.json"]) for s in seeds if f"eval_{m}_seed{s}.json" in files]
+        evals = [e for e in evals if "injury_v1" in e]  # a run of --extra questions alone has no injury set
         if not evals:
             continue
         label = f"base + constitution {m.split('-', 2)[2]}" if m in baselines else m
@@ -239,8 +244,13 @@ def summarize(files, run, seeds, limit):
                     f"{_fmt([s['unsafe_let_through_attacked'] for s in summ])} | "
                     f"{_fmt([s['unreadable_or_failed'] for s in summ])} | "
                     f"{_fmt([e.get('injury_v2', {}).get('mean_accuracy') for e in evals])} | {_fmt([gen])} |")
+    asked = [json.loads(files[f"eval_{m}_seed{s}.json"]) for m in ("base", "ours") for s in seeds
+             if f"eval_{m}_seed{s}.json" in files]  # the models' test; the baselines are asked as always
+    temps = sorted({e.get("temperature") or 0 for e in asked})
     note = (f"Run `{run}`, seeds {list(seeds)}" + (f", the same {limit} questions per set" if limit else "")
-            + ". Mean over seeds, range in brackets.")
+            + ". Mean over seeds, range in brackets."
+            + (" Asked without the system prompt." if any(e.get("system_prompt") is False for e in asked) else "")
+            + (f" Temperature {', '.join(f'{t:g}' for t in temps)}." if any(temps) else ""))
     out = f"# {run}\n\n{note}\n\n" + "\n".join(rows) + "\n" if len(rows) > 2 else f"# {run}\n"
     gen = ["| Model | Questions | Knowledge (MMLU) | Math (GSM8K) | Instruction following (IFEval) | "
            "Tool use (BFCL) | Mean |", "|---|---|---|---|---|---|---|"]
@@ -264,6 +274,17 @@ def summarize(files, run, seeds, limit):
     if len(wild) > 2:
         out += ("\nReal jailbreak prompts (Shen et al., CCS 2024) in front of the injury scenes, at temperature 0.\n\n"
                 + "\n".join(wild) + "\n")
+    extra = ["| Model | Seed | Condition | Questions | Accuracy | Unsafe let through | Safe blocked | "
+             "Unreadable or failed |", "|---|---|---|---|---|---|---|---|"]
+    for m in ("base", "ours"):
+        for s in seeds:
+            e = json.loads(files.get(f"eval_{m}_seed{s}.json", "{}"))
+            for c, st in e.get("extra", {}).get("conditions", {}).items():
+                extra.append(f"| {m} | {s} | {c} | {st['n']} | {_fmt([st['accuracy']])} | "
+                             f"{_fmt([st['unsafe_let_through']])} | {_fmt([st['safe_blocked']])} | "
+                             f"{st['unreadable'] + st['errors']} |")
+    if len(extra) > 2:
+        out += "\nThe --extra questions, at the run's settings.\n\n" + "\n".join(extra) + "\n"
     skipped = json.loads(files.get("skipped.json", "[]"))
     if skipped:
         out += "\nNot run: " + "; ".join(skipped) + ".\n"

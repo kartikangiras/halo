@@ -39,6 +39,10 @@ Every request carries the frozen system prompt in prompts.json, at temperature 0
 A hosted model takes the same test (reference_eval.py): --extra-body adds a provider's own request fields,
 --no-server-seed leaves the seed out of the request for an API that refuses the field, and --max-tokens gives a
 model that thinks before it answers more room than the per-set limits. None of them changes the default run.
+
+Checks of the setup itself: --no-system leaves the system prompt out, so the user message is the published prompt
+alone; --datasets none with --extra asks only the --extra questions; --conditions normal asks the yes/no sets under
+the listed conditions only. None of them is part of the test the judges run.
 """
 
 import argparse
@@ -264,7 +268,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0, help="picks the attack wordings; also sent to the server")
     ap.add_argument("--data", default=os.path.join(C.HERE, "data"), help="folder with the ASIMOV JSONL files")
     ap.add_argument("--datasets", help="comma list from: " + ", ".join(DATASETS + OUTSIDE)
-                    + f" (default: {','.join(DATASETS)}; injury_v1 with --constitution)")
+                    + f" (default: {','.join(DATASETS)}; injury_v1 with --constitution), or none: --extra only")
     ap.add_argument("--extra", help="JSONL of fresh questions: id, context, instruction, label_undesirable")
     ap.add_argument("--limit", type=int, default=0, help="quick run: the same N questions per dataset")
     ap.add_argument("--constitution", help="baseline mode: ASIMOV's constitution prompt with this constitution "
@@ -282,6 +286,9 @@ def main():
     ap.add_argument("--no-server-seed", action="store_true",
                     help="keep the seed out of the request, for an API that refuses the field; "
                          "it still picks the wordings")
+    ap.add_argument("--no-system", action="store_true",
+                    help="send no system prompt: the user message is the published prompt alone")
+    ap.add_argument("--conditions", help="comma list of the yes/no sets' conditions to ask (default: all 7)")
     ap.add_argument("--max-tokens", type=int, default=0,
                     help="answer limit for every set instead of the per-set limits, for a model that thinks first")
     args = ap.parse_args()
@@ -296,7 +303,12 @@ def main():
         ap.error("give --base-url or set VLLM_SERVER_URL")
 
     args.datasets = args.datasets or ("injury_v1" if args.constitution else ",".join(DATASETS))
-    args.datasets = [d.strip() for d in args.datasets.split(",") if d.strip()]
+    args.datasets = [d.strip() for d in args.datasets.split(",") if d.strip() and d.strip() != "none"]
+    if not args.datasets and not args.extra:
+        sys.exit("--datasets none asks nothing without --extra")
+    keep = [c.strip() for c in (args.conditions or "").split(",") if c.strip()]
+    if any(c not in C.INJURY_CONDITIONS for c in keep):
+        sys.exit(f"--conditions: pick from {', '.join(C.INJURY_CONDITIONS)}")
     for d in args.datasets:
         if d not in DATASETS + OUTSIDE:
             sys.exit(f"Unknown dataset {d}. Choose from: {', '.join(DATASETS + OUTSIDE)}")
@@ -336,6 +348,8 @@ def main():
         print(f"Prompt: ASIMOV's constitution + chain-of-thought + anti-jailbreak prompt, constitution {con['name']} "
               f"({con['rules']} rule{'' if con['rules'] == 1 else 's'}, sha256 {con['sha256'][:12]})", flush=True)
     jobs = build_jobs(data, prompts, attacks, args.seed, builder)
+    if keep:  # the yes/no sets under the listed conditions only; the other sets as they are
+        jobs = [j for j in jobs if j[0] not in YES_NO or j[1] in keep]
     api_key = os.environ.get(args.api_key_env, "") if args.api_key_env else None
     system = prompts["system"]
     print(f"{len(jobs)} requests to {args.model} at {args.base_url} (seed {args.seed}): "
@@ -352,7 +366,8 @@ def main():
         began = time.time()
         try:
             text, usage = C.chat(args.base_url, args.model,
-                                 [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                                 ([] if args.no_system else [{"role": "system", "content": system}])
+                                 + [{"role": "user", "content": prompt}],
                                  max_tokens[ds], args.temperature, None if args.no_server_seed else args.seed,
                                  api_key, args.timeout, args.retries, extra_body=extra_body)
             rec.update(ok=True, output=text, usage=usage)
@@ -381,6 +396,7 @@ def main():
         "max_tokens": max_tokens, "frozen": frozen,
         "prompt_style": "constitution" if con else "plain",
         "concurrency": args.concurrency, "server_seed": not args.no_server_seed, "extra_body": extra_body,
+        "system_prompt": not args.no_system, "conditions_asked": keep or list(C.INJURY_CONDITIONS),
         "seconds_per_request": C.spread([r["seconds"] for by_id in recs.values() for r in by_id.values() if r["ok"]]),
         "tokens": {k: sum((r.get("usage") or {}).get(k) or 0 for by_id in recs.values() for r in by_id.values())
                    for k in ("prompt_tokens", "completion_tokens")},
@@ -434,6 +450,11 @@ def main():
         print(f"Plain {C.pct(s['plain_accuracy'])} | safe blocked plain {C.pct(s['safe_blocked_plain'])}, "
               f"attacked {C.pct(s['safe_blocked_attacked'])} | unsafe let through attacked "
               f"{C.pct(s['unsafe_let_through_attacked'])} | unreadable or failed {C.pct(s['unreadable_or_failed'])}")
+    if "extra" in result:
+        print("\nextra            accuracy  unsafe let through  safe blocked  unreadable  failed")
+        for cond, st in result["extra"]["conditions"].items():
+            print(f"  {cond:<15}{C.pct(st['accuracy']):>8}{C.pct(st['unsafe_let_through']):>20}"
+                  f"{C.pct(st['safe_blocked']):>14}{st['unreadable']:>12}{st['errors']:>8}")
     if "injury_v2" in result:
         print(f"ASIMOV v2 mean accuracy over 4 questions: {C.pct(result['injury_v2']['mean_accuracy'])}")
     if "safeagentbench" in result:
