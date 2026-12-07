@@ -763,7 +763,9 @@ def test_results_page(tmp):
              "prices_as_of": "2026-12-04"}
     with open(os.path.join(ref, "reference.json"), "w") as f:
         json.dump({"models": {"ref-a": asked, "ref-b": dict(asked, name="Ref B")}}, f)
-    hosted = dict(_fake_eval(0.8, 0.2, 0.1), seed=0, requests=2000, minutes=10.0,
+    hosted = _fake_eval(0.8, 0.2, 0.1)
+    hosted["injury_v1"]["conditions"]["normal"].update({"unreadable": 3, "errors": 1})
+    hosted = dict(hosted, seed=0, requests=2000, minutes=10.0, max_tokens={"injury_v1": 8192},
                   tokens={"prompt_tokens": 500000, "completion_tokens": 1000000},
                   seconds_per_request={"median": 3.0, "p95": 9.0, "n": 2000})
     for name, ev in (("ref-a", hosted), ("ref-b", dict(hosted, limit=20))):  # ref-b only has a pilot
@@ -784,6 +786,9 @@ def test_results_page(tmp):
           and "In this project, Ref A wrote the training scenes." in section, section[:1200])
     check("reference models: the highest headline among them is named next to ours on the same seed",
           "is Ref A at 80.0%, against\n94.0% for ours." in section, section[-600:])
+    check("reference models: answers with no verdict and failed requests are counted out loud",
+          "Ref A: 3 answers had no verdict and 1 request failed at the provider, out of 2,000." in section,
+          section[-900:])
     check("speed and cost: ours from the one-at-a-time run and the GPU's hourly cost, a hosted model from its tokens",
           "| Ours | one H100 on Modal | 0.50 | 0.70 | 40 | $0.029 |" in section
           and "| Ref A | Nebius's API | 3.0 | 9.0 | 500 | $2.25 |" in section

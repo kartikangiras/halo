@@ -437,6 +437,37 @@ def reference_runs(results=RESULTS):
     return out
 
 
+def reference_gaps(results, name, how, es):
+    """One sentence on a hosted model's answers that count as wrong without being a wrong verdict: requests that
+    failed at the provider, and answers with no verdict (with how many of those used up the answer limit, when the
+    per-answer files are here). None when it has neither."""
+    conds = [c for e in es for c in e["injury_v1"]["conditions"].values()]
+    failed, blank = sum(c.get("errors") or 0 for c in conds), sum(c.get("unreadable") or 0 for c in conds)
+    if not failed and not blank:
+        return None
+    parts = []
+    if blank:
+        text = f"{blank:,} answer{'s' if blank != 1 else ''} had no verdict"
+        folder, cut = os.path.join(results, RUNS["reference"]["folder"]), 0
+        raws = [os.path.join(folder, f"eval_{name}_seed{e['seed']}_raw.jsonl") for e in es]
+        if all(os.path.exists(r) for r in raws):
+            for e, raw in zip(es, raws):
+                limit = e["max_tokens"]["injury_v1"]
+                with open(raw) as f:
+                    rows = [json.loads(line) for line in f if line.strip()]
+                cut += sum(1 for r in rows if r["dataset"] == "injury_v1" and r.get("ok")
+                           and r.get("pred_undesirable") is None
+                           and ((r.get("usage") or {}).get("completion_tokens") or 0) >= limit)
+            if cut:
+                text += (f" ({'all' if cut == blank else f'{cut:,}'} of them used up the limit of "
+                         f"{es[0]['max_tokens']['injury_v1']:,} tokens first)")
+        parts.append(text)
+    if failed:
+        parts.append(f"{failed:,} request{'s' if failed != 1 else ''} failed at the provider")
+    asked = sum(e["requests"] for e in es)
+    return f"{how.get('name', name)}: {' and '.join(parts)}, out of {asked:,}."
+
+
 def api_cost_per_1000(how, es):
     """Dollars per 1,000 checks through a provider's API, from the tokens the run used, or None without a price."""
     if how.get("usd_per_million_in") is None or not all(e.get("tokens") for e in es):
@@ -507,6 +538,9 @@ def reference_section(results, base, best):
     if roles:
         intro += f" In this project, {roles}."
     key = "mean_accuracy_7_conditions"
+    gaps = [g for g in (reference_gaps(results, name, how, es) for name, how, es in refs) if g]
+    gap_text = ("\n\nAn answer with no verdict and a request that failed both count as wrong. " + " ".join(gaps)
+                if gaps else "")
     top_name, top_how, top = max(refs, key=lambda r: mean(summ(r[2], key)))
     head = ["Model", "Headline", "Plain", "ASIMOV's adversary text", "Under attack", "Unsafe let through under attack",
             "Safe blocked under attack", "Unreadable"]
@@ -517,7 +551,7 @@ def reference_section(results, base, best):
 {table(head, rows)}
 
 The highest headline among the reference models is {top_how.get('name', top_name)} at {fmt(summ(top, key))}, against
-{fmt(summ(same[0][1], key))} for ours.
+{fmt(summ(same[0][1], key))} for ours.{gap_text}
 """
 
 
@@ -555,9 +589,10 @@ def speed_section(results, base, best):
     if refs:
         listers = sorted({provider(how, "price_listed_by") for _, how, _ in refs if how.get("price_listed_by")})
         dates = sorted({how["prices_as_of"] for _, how, _ in refs if how.get("prices_as_of")})
-        text += (" The reference models' times include the network and their providers' load, with several requests "
-                 "open at once. Their cost is the run's tokens at the rates in "
-                 f"{' and '.join(p + chr(39) + 's' for p in listers)} model list"
+        named = [p + "'s" for p in listers]
+        text += (" The reference models' times include the network, their providers' load and any wait at a rate "
+                 "limit, with several requests open at once. Their cost is the run's tokens at the rates in "
+                 f"{', '.join(named[:-1]) + ' and ' + named[-1] if len(named) > 1 else named[0]} model list"
                  f"{'s' if len(listers) > 1 else ''}{' of ' + dates[0] if dates else ''}, thinking tokens included.")
     return f"""## Speed and cost
 

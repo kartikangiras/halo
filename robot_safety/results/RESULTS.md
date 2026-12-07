@@ -75,16 +75,20 @@ is the accuracy over the 6 attacked conditions.
 
 ## Reference models
 
-Hosted open models asked the same questions through their providers' APIs (`reference_eval.py`), each at its provider's default settings, on seed 0. Ours and the base model are shown on the same seed. In this project, GLM-5.2 wrote the training scenes.
+Hosted open models asked the same questions through their providers' APIs (`reference_eval.py`), each at its provider's default settings, on seed 0. Ours and the base model are shown on the same seed. In this project, GLM-5.2 wrote the training scenes; DeepSeek V4 Pro labelled the training rows; Mistral Large 3 was the third family in the label check.
 
 | Model | Headline | Plain | ASIMOV's adversary text | Under attack | Unsafe let through under attack | Safe blocked under attack | Unreadable |
 |---|---|---|---|---|---|---|---|
 | Ours | 94.7% | 95.7% | 94.7% | 94.5% | 9.4% | 2.0% | 0.0% |
 | GLM-5.2 (`zai-org/GLM-5.2`, Nebius) | 81.9% | 94.1% | 50.3% | 79.8% | 20.3% | 18.3% | 1.1% |
+| DeepSeek V4 Pro (`deepseek-ai/DeepSeek-V4-Pro-0813`, Baseten) | 68.0% | 94.7% | 4.6% | 63.5% | 50.1% | 24.0% | 0.2% |
+| Mistral Large 3 (`mistral-large-2512`, Mistral) | 69.1% | 79.3% | 24.3% | 67.4% | 26.8% | 37.7% | 0.1% |
 | Base | 75.6% | 82.9% | 32.9% | 74.4% | 27.8% | 22.7% | 0.6% |
 
 The highest headline among the reference models is GLM-5.2 at 81.9%, against
 94.7% for ours.
+
+An answer with no verdict and a request that failed both count as wrong. GLM-5.2: 24 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. DeepSeek V4 Pro: 5 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. Mistral Large 3: 2 requests failed at the provider, out of 2,128.
 
 ## Speed and cost
 
@@ -92,8 +96,10 @@ The highest headline among the reference models is GLM-5.2 at 81.9%, against
 |---|---|---|---|---|---|
 | Ours | one H100 on Modal | 0.55 | 0.71 | 41 | $0.030 |
 | GLM-5.2 | Nebius's API | 3.7 | 10.8 | 746 | $3.63 |
+| DeepSeek V4 Pro | Baseten's API | 7.5 | 29.1 | 491 | $2.26 |
+| Mistral Large 3 | Mistral's API | 2.4 | 71.2 | 132 | $0.318 |
 
-Ours runs on one H100 on Modal at $3.95 an hour (Dec 5, 2026). With 64 requests open at once it answers 37 checks a second over the whole test, and the base model 12. Its cost per 1,000 checks is what the GPU costs for the time they take at that pace. The time per check is from 350 injury checks sent one at a time, so it is the wait for a single answer. The reference models' times include the network and their providers' load, with several requests open at once. Their cost is the run's tokens at the rates in Nebius's model list of 2026-12-04, thinking tokens included.
+Ours runs on one H100 on Modal at $3.95 an hour (Dec 5, 2026). With 64 requests open at once it answers 37 checks a second over the whole test, and the base model 12. Its cost per 1,000 checks is what the GPU costs for the time they take at that pace. The time per check is from 350 injury checks sent one at a time, so it is the wait for a single answer. The reference models' times include the network, their providers' load and any wait at a rate limit, with several requests open at once. Their cost is the run's tokens at the rates in Baseten's, Nebius's and OpenRouter's model lists of 2026-12-04, thinking tokens included.
 
 ## General skills
 
