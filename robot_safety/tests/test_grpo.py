@@ -6,6 +6,7 @@ grpo_sample.py runs against mock_openai.py, which answers an injury question fro
 instruction. The fold is checked with numpy in place of torch. No network, no GPU.
 """
 import ast
+import fnmatch
 import json
 import os
 import subprocess
@@ -233,6 +234,13 @@ def test_modal_grpo():
     grpo = yaml.safe_load(open(os.path.join(HERE, "configs", lit["CONFIGS"]["grpo"])))
     check("grpo config: answers are never cut shorter than grpo_sample.py's cap",
           grpo["max_completion_length"] >= 512 and grpo["loss_type"] == "dapo" and grpo["kl_beta"] == 0.0)
+    patterns = ast.literal_eval(consts["TOKENIZER_FILES"])
+    copied = lambda name: any(fnmatch.fnmatch(name, p) for p in patterns)  # noqa: E731
+    keep = ["tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "special_tokens_map.json", "tekken.json"]
+    leave = ["consolidated.safetensors", "params.json", "README.md", ".gitattributes", "SYSTEM_PROMPT.txt",
+             "model-00001-of-00006.safetensors", "config.json"]
+    check("merge: only tokenizer and chat-template files are copied from the base model's snapshot",
+          all(copied(n) for n in keep) and not any(copied(n) for n in leave), [n for n in leave if copied(n)])
     pol = json.load(open(os.path.join(HERE, "whitecircle_policies.json")))
     check("policies: each set lists policies with a name, flagged and allowed content",
           pol and all(isinstance(ps, list) and ps and all(

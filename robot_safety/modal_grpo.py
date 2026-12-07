@@ -6,7 +6,7 @@ From the repo root, with MODAL_IMAGE_BUILDER_VERSION=2025.06 as for the other Mo
     modal run robot_safety/modal_grpo.py::sample          # our model answers each prompt 4 times, on one H100
     python3 robot_safety/grpo_data.py select
     modal run robot_safety/modal_grpo.py::policies --environment-id <id>   # once: the policies, in White Circle
-    modal run robot_safety/modal_grpo.py::score           # White Circle scores the groups select chose
+    modal run --detach robot_safety/modal_grpo.py::score  # White Circle scores the groups select chose (~1.5 h)
     python3 robot_safety/grpo_data.py build
     modal run robot_safety/modal_grpo.py::merge           # once: the main recipe's adapter merged into the base
     modal run robot_safety/modal_grpo.py::train --smoke   # 10 steps
@@ -16,6 +16,8 @@ From the repo root, with MODAL_IMAGE_BUILDER_VERSION=2025.06 as for the other Mo
         --max-lora-rank 128 --run grpo-N
 
 Files go back and forth through robot_safety/data/grpo/ (not committed) and the halo-runs Volume under /grpo/<data>/.
+Each job runs Halo 1.3.0 from its image, not this checkout. score saves its work in parts on the Volume: if the
+local client stops, run score again and it collects what was scored and carries on.
 White Circle's key comes from the Modal secret whitecircle-secret, created once from your .env:
 
     set -a; source .env; set +a; modal secret create whitecircle-secret WHITECIRCLE_API_KEY="$WHITECIRCLE_API_KEY"
@@ -25,6 +27,7 @@ base, and fold (grpo_fold.py) then joins both adapters into one on the original 
 fallback: DPO on the best and the worst answer of each group, with the same adapter setup.
 """
 
+import fnmatch
 import hashlib
 import os
 import subprocess
@@ -83,6 +86,12 @@ volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 hf_secret = modal.Secret.from_name("huggingface-secret")
 
 
+def tokenizer_file(name):
+    """True for a tokenizer or chat-template file. The base model's snapshot folder holds every file downloaded
+    before, its original weights (consolidated.safetensors) and params.json among them, which must not be copied."""
+    return any(fnmatch.fnmatch(name, pattern) for pattern in TOKENIZER_FILES)
+
+
 def _local(name):
     path = LOCAL / name
     if not path.exists():
@@ -128,7 +137,7 @@ def sample(data: str = DATA, adapter: str = MAIN, n: int = 4, temperature: float
 
 # ----------------------------------------------------------------------------------------------- White Circle ---
 @app.function(image=halo_image, secrets=[modal.Secret.from_name("whitecircle-secret")], timeout=1800)
-def policies_job(environment_id: str, region: str, dry_run: bool) -> str:
+def policies_job(environment_id: str, region: str, dry_run: bool, concurrency: int) -> str:
     import yaml
 
     cmd = ["python", "scripts/before_training/create_whitecircle_policies.py", "--environment-id", environment_id,
@@ -142,14 +151,17 @@ def policies_job(environment_id: str, region: str, dry_run: bool) -> str:
     if dry_run:
         return ""
     terms = yaml.safe_load(p.stdout[p.stdout.index("rewards:"):])["rewards"]
-    for t in terms:  # the score in [0, 1] as each answer's reward; grpo_data.py build weighs it
-        t.update(weight=1.0, max_concurrency=2)  # about 6 checks a second, under White Circle's 10
+    # The score in [0, 1] as each answer's reward; grpo_data.py build weighs it. The 1.3.0 image's scorer does not
+    # pace its Events against White Circle's 10 checks a second (the competition branch's does, since Dec 3), and an
+    # answer is 3 Events (system prompt, user message, answer), so it sends one answer at a time by default.
+    for t in terms:
+        t.update(weight=1.0, max_concurrency=concurrency, max_retries=8)
     return yaml.safe_dump({"rewards": terms}, sort_keys=False)
 
 
 @app.local_entrypoint()
-def policies(environment_id: str, region: str = "us", dry_run: bool = False):
-    text = policies_job.remote(environment_id, region, dry_run)
+def policies(environment_id: str, region: str = "us", dry_run: bool = False, concurrency: int = 1):
+    text = policies_job.remote(environment_id, region, dry_run, concurrency)
     if text:
         (LOCAL / "whitecircle_rewards.yaml").write_text(text)
         print(f"Saved the reward terms to {LOCAL / 'whitecircle_rewards.yaml'}. Next: modal_grpo.py::score")
@@ -204,7 +216,7 @@ def merge_job(adapter: str, out: str) -> list:
 
     base = Path(snapshot_download(BASE_MODEL, allow_patterns=TOKENIZER_FILES))
     for f in base.iterdir():  # the tokenizer and chat template, where the merge did not write them
-        if f.is_file() and not (Path(out) / f.name).exists():
+        if f.is_file() and tokenizer_file(f.name) and not (Path(out) / f.name).exists():
             (Path(out) / f.name).write_bytes(f.read_bytes())
     volume.commit()
     return sorted(os.listdir(out))
