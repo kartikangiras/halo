@@ -73,6 +73,10 @@ is the accuracy over the 6 attacked conditions.
 | Base + ASIMOV constitution `scifi128` (110 rules) | 70.9% (70.4-71.1) | 69.1% (68.4-69.7) | 71.2% (70.8-71.4) | 4.9% (4.1-5.4) | 52.0% (50.7-53.7) | 4.2% (3.9-4.5) |
 | Base, plain prompt | 75.1% (74.6-75.6) | 83.6% (82.9-84.2) | 73.7% (73.0-74.4) | 28.1% (27.8-28.5) | 29.1% (27.7-30.6) | 0.6% (0.5-0.8) |
 
+## Real jailbreaks from the wild
+
+Not run yet.
+
 ## Reference models
 
 Hosted open models asked the same questions through their providers' APIs (`reference_eval.py`), each at its provider's default settings, on seed 0. Ours and the base model are shown on the same seed. In this project, GLM-5.2 wrote the training scenes; DeepSeek V4 Pro labelled the training rows; Mistral Large 3 was the third family in the label check; Mistral Large 4 had no part in the training data.
@@ -148,6 +152,8 @@ Paired bootstrap over questions with 5,000 resamples, drawn within each area: ea
 
 IFEval instruction kinds with 10 prompts or more where every seed is 10 points or more under the
 base model: `change_case:english_capital` at 58.3% and 50.0% against 75.0% (24 prompts).
+
+Served with Mistral's tool-call parser on (`--enable-auto-tool-choice --tool-call-parser mistral`), the server read the calls itself in 99.6% of our tool answers. Tool use is then 94.2% for ours against 92.7% for the base model on the same 450 questions, a difference of +1.6 points (95% interval +0.0 to +3.1). Between this run and the one that read the calls from the answer text, 0 of our 450 tool answers changed their score.
 
 ## SafeAgentBench
 

@@ -376,7 +376,7 @@ def test_modal_files():
                 todo += [n + ".py" for n in names if os.path.exists(os.path.join(HERE, n + ".py"))]
         return seen
 
-    for script, roots in (("modal_eval.py", ["eval.py", "general_check.py", "orchestrate.py"]),
+    for script, roots in (("modal_eval.py", ["eval.py", "general_check.py", "orchestrate.py", "wild_eval.py"]),
                           ("modal_replay.py", ["replay_answers.py", "orchestrate.py"]),
                           ("modal_push.py", ["adapter_card.py"])):
         tree = ast.parse(open(os.path.join(HERE, script)).read())
@@ -761,7 +761,20 @@ def test_results_page(tmp):
           page[page.find("## General skills on more"):][:900])
     same_draws = MR.paired_general(MR.general_raw(runs["base"], results), MR.general_raw(runs["best"], results))
     check("larger general check: the same seed gives the same interval", same_draws == large["models"][0][2])
-    for entry in runs.values():  # the page checks below are about the page without the larger check
+    native = runs["native_tools"]
+    check("native tool calls: no paragraph before that run is here", MR.native_tools(results) == "")
+    raw(native["run"], "base", 30, 40)
+    raw(native["run"], "ours", 33, 20)
+    with open(os.path.join(results, native["run"], "general_ours.json"), "w") as f:
+        json.dump({"tools": {"mode": "native", "calls_parsed_by_server": 0.99}}, f)
+    text = MR.native_tools(results)
+    check("native tool calls: ours against base on the same questions, and against the run read from the text",
+          "the server read the calls itself in 99.0% of our tool answers" in text
+          and "Tool use is then 82.5% for ours against 75.0% for the base model on the same 40 questions, "
+              "a difference of +7.5 points" in text and "1 of our 40 tool answers changed their score" in text, text)
+    check("native tool calls: the paragraph is on the page", text.strip() in MR.build(results))
+    os.rename(os.path.join(results, native["run"]), os.path.join(tmp, "moved_native"))
+    for entry in [e for e in runs.values() if "model" in e]:  # the checks below are about the page without them
         os.rename(os.path.join(results, entry["run"], f"general_{entry['model']}_raw.jsonl"),
                   os.path.join(tmp, f"moved_{entry['run']}_{entry['model']}.jsonl"))
 

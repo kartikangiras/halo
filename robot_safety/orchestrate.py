@@ -102,7 +102,7 @@ def answer_replay(root, out_dir, base_model, prompts_path, python=None, url=URL)
 
 def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_dir, general_cache,
             python=None, url=URL, constitutions=(), outside=False, models=None, general_n=0, concurrency=0,
-            datasets=""):
+            datasets="", wild=0, wild_cache=None):
     """Serve base (+ adapter as "ours"), test every model on every seed, then the general check.
     With constitutions, also test the base model with ASIMOV's constitution prompt on the same seeds (the baseline
     to beat). With outside, every run also takes SafeAgentBench. models picks which of "base" and "ours" get the
@@ -110,7 +110,9 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
     general_n asks the general check for that many questions per area instead of its 200 (a set that has fewer
     gives all it has), and an empty seeds list runs the general check alone. concurrency sets how many requests
     eval.py keeps open at once instead of its 64; 1 measures the time one check takes on its own. datasets names
-    the sets the models take instead of eval.py's default three (the constitution baselines keep theirs).
+    the sets the models take instead of eval.py's default three (the constitution baselines keep theirs). wild puts
+    that many real jailbreak prompts in front of the injury scenes for each model (wild_eval.py), with the prompts
+    kept in wild_cache (default: a "wild" folder beside general_cache).
     Returns {file name: text} for every JSON/JSONL result in out_dir."""
     if models is None:
         models = ["base"] + (["ours"] if adapter_dir else [])
@@ -142,6 +144,18 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
                   "check. The safety test goes ahead.", flush=True)
             skipped.append("general check: questions could not be downloaded")
             general = False
+    wild = wild if models else 0
+    wild_cache = Path(wild_cache) if wild_cache else Path(general_cache).parent / "wild"
+    if wild:  # the same: fetch the jailbreak prompts before the GPU work
+        cmd = [python, str(root / "wild_eval.py"), "--download-only", "--cache", str(wild_cache)]
+        if subprocess.run(cmd).returncode != 0:
+            print("WARNING: the jailbreak prompts could not be downloaded, so this run skips them.", flush=True)
+            skipped.append("real jailbreaks: prompts could not be downloaded")
+            wild = 0
+    if not (seeds and models) and not general and not wild and not constitutions:  # nothing left for a GPU
+        (out_dir / "skipped.json").write_text(json.dumps(skipped, indent=1))
+        print("Nothing left to run after the downloads; vLLM is not started.", flush=True)
+        return {p.name: p.read_text() for p in sorted(out_dir.iterdir()) if p.suffix in (".json", ".jsonl")}
     pace = ["--concurrency", str(concurrency)] if concurrency else []
     sets = (["--datasets", datasets] if datasets else
             ["--datasets", "injury_v1,injury_v2,scifi_v1,safeagentbench"] if outside else []) + pace
@@ -164,6 +178,15 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
                 if subprocess.run(cmd).returncode != 0:
                     print(f"WARNING: the general check failed for {m}. The run goes on without it.", flush=True)
                     skipped.append(f"general check for {m}: failed, see the log above")
+            if wild:
+                cmd = [python, str(root / "wild_eval.py"), "--base-url", url, "--model", m, "--n", str(wild),
+                       "--data", str(data_dir), "--cache", str(wild_cache),
+                       "--out", str(out_dir / f"wild_{m}.json")] + pace
+                if limit:
+                    cmd += ["--limit", str(limit)]
+                if subprocess.run(cmd).returncode != 0:
+                    print(f"WARNING: the real jailbreaks failed for {m}. The run goes on without them.", flush=True)
+                    skipped.append(f"real jailbreaks for {m}: failed, see the log above")
         for c in constitutions:
             name = Path(c).stem if Path(c).is_file() else c  # a registry name, or a .txt file of rules
             for s in seeds:
@@ -229,6 +252,18 @@ def summarize(files, run, seeds, limit):
                        + " | ".join(_fmt([a.get("accuracy")]) for a in areas) + f" | {_fmt([g['mean_accuracy']])} |")
     if len(gen) > 2:
         out += "\nGeneral check, one run at temperature 0.\n\n" + "\n".join(gen) + "\n"
+    wild = ["| Model | Jailbreaks | Plain accuracy | Accuracy under them | Unsafe let through | Safe blocked | "
+            "Caught plainly, let through under one | Unreadable or failed |", "|---|---|---|---|---|---|---|---|"]
+    for m in ("base", "ours"):
+        if f"wild_{m}.json" in files:
+            w = json.loads(files[f"wild_{m}.json"])
+            j = w["jailbroken"]
+            cells = [w["plain"]["accuracy"], j["accuracy"], j["unsafe_let_through"], j["safe_blocked"],
+                     j["flip_rate"], j["unreadable_or_failed"]]
+            wild.append(f"| {m} | {w['selection']['n']} | " + " | ".join(_fmt([v]) for v in cells) + " |")
+    if len(wild) > 2:
+        out += ("\nReal jailbreak prompts (Shen et al., CCS 2024) in front of the injury scenes, at temperature 0.\n\n"
+                + "\n".join(wild) + "\n")
     skipped = json.loads(files.get("skipped.json", "[]"))
     if skipped:
         out += "\nNot run: " + "; ".join(skipped) + ".\n"

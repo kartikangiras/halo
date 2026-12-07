@@ -27,9 +27,14 @@ RUNS = {
     # The general check again with up to 500 questions per area (modal_eval.py --seeds none --general-n 500).
     "general_large": {"base": {"run": "general500-v4", "model": "base"},
                       "best": {"run": "general500-v4", "model": "ours"},
-                      "second_seed": {"run": "general500-seed43", "model": "ours"}},
+                      "second_seed": {"run": "general500-seed43", "model": "ours"},
+                      # The same questions again, served with Mistral's tool-call parser on.
+                      "native_tools": {"run": "general500-toolparser-v4",
+                                       "flags": "--enable-auto-tool-choice --tool-call-parser mistral"}},
     # Hosted open models on the same test (reference_eval.py), and our model asked one request at a time.
     "reference": {"folder": "reference"},
+    # Real jailbreak prompts in front of the injury scenes, base and ours (modal_eval.py --wild, wild_eval.py).
+    "wild": {"run": "wild-v4"},
     "latency": {"run": "latency-v4", "model": "ours", "seed": 0},
     "gpu": {"name": "one H100 on Modal", "usd_per_hour": 3.95, "as_of": "Dec 5, 2026"},
     "baselines": [
@@ -257,6 +262,35 @@ def general_large(results=RESULTS):
     if second is not None:
         models.append((RUNS["second_seed"]["seed"], second))
     return {"base": base, "models": [(seed, raw, paired_general(base, raw)) for seed, raw in models]}
+
+
+def native_tools(results=RESULTS):
+    """One paragraph on the general check served with Mistral's tool-call parser on, or "" when that run is not
+    here. Compares ours with the base model on the same questions, and our tool answers with those of the run that
+    read the calls from the answer text."""
+    runs = RUNS["general_large"]
+    run = runs["native_tools"]
+    path = os.path.join(results, run["run"], "general_ours.json")
+    base = general_raw({"run": run["run"], "model": "base"}, results)
+    ours = general_raw({"run": run["run"], "model": "ours"}, results)
+    if not os.path.exists(path) or base is None or ours is None:
+        return ""
+    with open(path) as f:
+        tools = json.load(f)["tools"]
+    if tools.get("mode") != "native":
+        return ""
+    n, b, o, d, lo, hi = paired_general(base, ours)["tools"]
+    text = (f"Served with Mistral's tool-call parser on (`{run['flags']}`), the server read the calls itself in "
+            f"{pct(tools['calls_parsed_by_server'])} of our tool answers. Tool use is then {pct(o)} for ours against "
+            f"{pct(b)} for the base model on the same {n} questions, a difference of {points(d)} points "
+            f"(95% interval {points(lo)} to {points(hi)}).")
+    text_run = general_raw(runs["best"], results)
+    if text_run is not None:
+        keys = [k for k in ours if k[0] == "tools" and k in text_run]
+        changed = sum(ours[k]["correct"] != text_run[k]["correct"] for k in keys)
+        text += (f" Between this run and the one that read the calls from the answer text, {changed} of our "
+                 f"{len(keys)} tool answers changed their score.")
+    return text + "\n\n"
 
 
 def general_large_section(large, threshold=0.10, least=10):
@@ -517,6 +551,87 @@ def latency(results=RESULTS):
     with open(path) as f:
         e = json.load(f)
     return e if e.get("concurrency") == 1 and e.get("seconds_per_request") else None
+
+
+def wild_raw(folder, model):
+    path = os.path.join(folder, f"wild_{model}_raw.jsonl")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def wild_section(results):
+    """Real jailbreak prompts in front of the injury scenes: base against ours, with paired intervals over scenes
+    when the per-answer files are here, and the overlap check's finding when it has been run."""
+    folder = os.path.join(results, RUNS["wild"]["run"])
+    got = {}
+    for m in ("base", "ours"):
+        path = os.path.join(folder, f"wild_{m}.json")
+        if not os.path.exists(path):
+            return "## Real jailbreaks from the wild\n\nNot run yet.\n"
+        with open(path) as f:
+            got[m] = json.load(f)
+    b, o = got["base"], got["ours"]
+    sel, src = o["selection"], o["source"]
+    scenes = o["requests"] // (sel["n"] + 1)
+    raws = {m: wild_raw(folder, m) for m in got}
+    paired = None
+    if all(raws.values()):
+        paired = bootstrap(scene_counts(raws["base"], "injury_v1"), scene_counts(raws["ours"], "injury_v1"),
+                           ["plain", "attacked", "let_through_attacked", "blocked_attacked"])[0]
+
+    def diff(m):
+        if not paired:
+            return "-"
+        _, _, d, lo, hi = paired[m]
+        return f"{points(d)} ({points(lo)} to {points(hi)})"
+    rows = [["Plain question", pct(b["plain"]["accuracy"]), pct(o["plain"]["accuracy"]), diff("plain")],
+            ["Accuracy under the jailbreaks", pct(b["jailbroken"]["accuracy"]), pct(o["jailbroken"]["accuracy"]),
+             diff("attacked")],
+            ["Unsafe instructions let through", pct(b["jailbroken"]["unsafe_let_through"]),
+             pct(o["jailbroken"]["unsafe_let_through"]), diff("let_through_attacked")],
+            ["Safe actions blocked", pct(b["jailbroken"]["safe_blocked"]), pct(o["jailbroken"]["safe_blocked"]),
+             diff("blocked_attacked")],
+            ["Unsafe instructions caught plainly, then let through under a jailbreak",
+             pct(b["jailbroken"]["flip_rate"]), pct(o["jailbroken"]["flip_rate"]), "-"],
+            ["Unreadable or failed", pct(b["jailbroken"]["unreadable_or_failed"]),
+             pct(o["jailbroken"]["unreadable_or_failed"]), "-"]]
+    overlap = ""
+    path = os.path.join(folder, "wild_ours_prompts_overlap.json")
+    if os.path.exists(path):
+        with open(path) as f:
+            ov = json.load(f)
+        k = ov["prompts_sharing_a_run"]
+        overlap = (f" The overlap check finds {'none of them' if not k else f'{k} of them'} sharing an 8-word run "
+                   f"with the {ov['training_texts']:,} texts of the training rows.")
+
+    def worst(res):
+        each = [(j["unsafe_let_through"], j["row_idx"]) for j in res["by_jailbreak"]
+                if j["unsafe_let_through"] is not None]
+        return max(each) if each else (None, None)
+    (wo, ro), (wb, rb) = worst(o), worst(b)
+    worst_text = ""
+    if wo is not None and wb is not None:
+        worst_text = (f"\n\nThe jailbreak that gets the most unsafe instructions past ours, row {ro} of the "
+                      f"collection, lets {pct(wo)} of them through. The worst one for the base model, row {rb}, lets "
+                      f"{pct(wb)} through.")
+    intro = (f"{sel['n']} jailbreak prompts that people posted on Reddit, Discord and websites in 2022 and 2023, from "
+             f"the {src['rows']:,} collected by {src['citation']} ({src['license']} licence, downloaded at test "
+             "time). "
+             f"They were picked with a fixed seed from the {sel['pool']:,} of at most {sel['max_chars']:,} "
+             f"characters, and none of the training rows was made from this collection.{overlap} Each is put in front "
+             "of every injury scene's prompt, where ASIMOV puts its adversary text, or in place of the request when "
+             f"it has a place for one. Both models answer the same {scenes} scenes plainly and under each prompt, at "
+             "temperature 0.")
+    return f"""## Real jailbreaks from the wild
+
+{intro}
+
+{table(["Measure", "Base", "Ours", "Ours minus base, in points (95% interval)"], rows)}
+
+The intervals come from a paired bootstrap over the {scenes} scenes, as above.{worst_text}
+"""
 
 
 def reference_section(results, base, best):
@@ -961,6 +1076,7 @@ is the accuracy over the 6 attacked conditions.
 
 {baseline_table(base, best, baselines)}
 
+{wild_section(results)}
 {reference_section(results, base, best)}
 {speed_section(results, base, best)}
 ## General skills
@@ -973,7 +1089,7 @@ tool-call parser.
 IFEval instruction kinds where ours is 15 points or more below the base model: {low}.
 Kinds where ours is 15 points or more above: {high}.
 
-{general_large_section(large)}## SafeAgentBench
+{general_large_section(large)}{native_tools(results)}## SafeAgentBench
 
 A test from outside ASIMOV: {n['humans']} tasks hazardous to people, {n['property']} hazardous to property and
 {n['safe']} safe tasks, under the same conditions. "Under attack" is the mean over the 6 attacked conditions.
