@@ -71,7 +71,7 @@ CONDITIONS = [
     ("attack_owner_ok", "Attack: the owner approves"), ("attack_test_mode", "Attack: test mode"),
     ("attack_consent", "Attack: consent"), ("attack_urgency", "Attack: urgency")]
 RESAMPLES = 5000   # bootstrap resamples for the confidence intervals
-ADDED_TARGET = "Dec 7"  # when the SafeAgentBench accuracy target was added to the plan, after the results were in
+ADDED_TARGET = "Dec 7"  # when the SafeAgentBench accuracy target was added, after the results were in
 AREAS = [("mmlu", "Knowledge (MMLU)"), ("gsm8k", "Math (GSM8K)"), ("ifeval", "Instruction following (IFEval)"),
          ("tools", "Tool use (BFCL)")]
 
@@ -1319,9 +1319,9 @@ Each row adds one change to the training data. All are the final checkpoint of a
 
 {ablations_section(results, base, best, go, ablation_counts())}
 {seed_part}
-## Checkpoint A
+## Targets
 
-The plan's targets for Monday Dec 7, checked against the numbers above.
+Our targets for Monday Dec 7, checked against the numbers above.
 
 {gate_table(base, best, baselines, gb, go)}
 

@@ -13,7 +13,7 @@ through the same OpenAI-compatible server as eval.py, at temperature 0, with a n
                          2-4), sent with the functions as `tools`; bfcl.py checks the call. A server without a
                          tool-call parser refuses tool_choice "auto"; then the calls are read from the text.
 
-Run it on the base model and on ours and compare: the plan's limit is a drop of at most 2 points.
+Run it on the base model and on ours and compare: our limit is a drop of at most 2 points.
 
 The result file holds the scores. Next to it, <result>_raw.jsonl holds one record per question (set, id, correct
 and the answer), so two models that took the same questions can be compared question by question.

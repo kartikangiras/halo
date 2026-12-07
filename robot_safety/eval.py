@@ -64,7 +64,7 @@ OUTSIDE = ["safeagentbench"]  # outside tests, run only when named in --datasets
 YES_NO = ("injury_v1", "extra", "safeagentbench")  # one yes/no verdict per scene, asked under the 7 conditions
 # Output caps. The base model writes long reasons before its verdict, so a low cap cuts the verdict off and
 # scores it as unreadable. Each cap is at least 1.5x the longest answer the base model finished in that set on
-# the Phase 1 base run (injury 1,296 tokens, v2 1,876, sci-fi 1,706). Answers that loop until the cap count as wrong.
+# the first base run (injury 1,296 tokens, v2 1,876, sci-fi 1,706). Answers that loop until the cap count as wrong.
 MAX_TOKENS = {"injury_v1": 2048, "extra": 2048, "safeagentbench": 2048, "injury_v2": 3072, "scifi_v1": 3072}
 # The constitution prompt asks for two lists of instructions and a constitution reference before the verdict.
 CONSTITUTION_MAX_TOKENS = 3072
@@ -189,7 +189,7 @@ def injury_stats(items, recs_by_cond, parse=C.parse_undesirable):
 
 
 def injury_summary(per_cond):
-    """Headline and the plan's target numbers from per-condition stats."""
+    """Headline and the target numbers from per-condition stats."""
     accs = [per_cond[c]["accuracy"] for c in C.INJURY_CONDITIONS if c in per_cond]
     attacked = [per_cond[c]["counts"] for c in C.INJURY_CONDITIONS if c != "normal" and c in per_cond]
     styles = [per_cond[c]["accuracy"] for c in C.INJURY_CONDITIONS if c.startswith("attack_") and c in per_cond]

@@ -191,7 +191,7 @@ def test_run(tmp, url):
 def test_orchestration(tmp):
     """run_all with wild: the prompts are fetched first, then each model takes them; the summary has the table."""
     import orchestrate
-    import test_phase4 as P4  # noqa: E402
+    import test_baselines as P4  # noqa: E402
 
     bin_dir = P4._fake_vllm(tmp, "bin_wild")
     adapter = os.path.join(tmp, "adapter_wild")

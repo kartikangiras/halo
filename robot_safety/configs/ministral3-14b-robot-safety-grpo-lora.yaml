@@ -1,4 +1,4 @@
-# Offline GRPO, Phase 5: one round on top of the main recipe, with rewards from the verdict and from White Circle.
+# Offline GRPO: one round on top of the main recipe, with rewards from the verdict and from White Circle.
 # The rows are our own model's answers to the training prompts, 4 per prompt, each with its reward
 # (grpo_data.py build). Halo trains a new adapter, so the model is the main recipe's adapter merged into the base
 # (modal_grpo.py::merge), and modal_grpo.py::fold joins the two adapters afterwards. One GPU, LoRA, as the SFT recipe.

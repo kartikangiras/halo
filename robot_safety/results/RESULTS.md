@@ -303,9 +303,9 @@ result depends on the seed. The checkpoint we carry forward was chosen before th
 | Tool use (BFCL) | 94.5% | 94.5% | 92.5% |
 | General check, mean of the four | 82.1% | 82.1% | 80.0% |
 
-## Checkpoint A
+## Targets
 
-The plan's targets for Monday Dec 7, checked against the numbers above.
+Our targets for Monday Dec 7, checked against the numbers above.
 
 | Target | Result | Met |
 |---|---|---|

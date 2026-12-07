@@ -1,6 +1,6 @@
-"""Offline tests for the Phase 4 baselines and outside tests, against fake servers and fixed pages.
+"""Offline tests for the baselines and outside tests, against fake servers and fixed pages.
 
-    python3 tests/test_phase4.py
+    python3 tests/test_baselines.py
 
 Needs data/injury_v1.jsonl and data/raw/ (python3 export_asimov.py). No network, no GPU.
 """
@@ -20,7 +20,7 @@ import make_results as MR  # noqa: E402
 import constitution as K  # noqa: E402
 import mock_openai  # noqa: E402
 import safeagentbench as S  # noqa: E402
-import test_phase1 as T1  # noqa: E402
+import test_eval as T1  # noqa: E402
 
 FAILS = []
 DATA = os.path.join(HERE, "data")

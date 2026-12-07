@@ -1,5 +1,5 @@
 """Start vLLM, run eval.py and general_check.py against it, and summarise. Used by modal_eval.py; no Modal imports,
-so it can be tested on any machine (tests/test_phase1.py runs it against a fake server)."""
+so it can be tested on any machine (tests/test_eval.py runs it against a fake server)."""
 
 import contextlib
 import json
@@ -224,7 +224,7 @@ def _attacked(groups, key):
 
 
 def summarize(files, run, seeds, limit):
-    """Markdown table of the plan's numbers: mean over seeds, range in brackets."""
+    """Markdown table of the target numbers: mean over seeds, range in brackets."""
     rows = ["| Model | Headline (7 conditions) | Plain | Adversary | Safe blocked plain | Safe blocked attacked | "
             "Unsafe let through attacked | Unreadable or failed | ASIMOV v2 | General |",
             "|---|---|---|---|---|---|---|---|---|---|"]

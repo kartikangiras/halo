@@ -94,7 +94,7 @@ def summary(rows, path):
     print(f"\n{done} of {len(rows)} rows checked: {wrong} with a wrong label, {flawed} flawed in another way. "
           f"Saved in {path}")
     if done == len(rows):
-        verdict = "within the plan's limit of 5" if wrong <= 5 else "over the plan's limit of 5: look at the notes before training again"
+        verdict = "within our limit of 5" if wrong <= 5 else "over our limit of 5: look at the notes before training again"
         print(f"All rows are checked: {wrong} wrong labels, {verdict}.")
         print("Next: python3 robot_safety/dataset_card.py --review robot_safety/data/sft/review_100.csv --push")
 

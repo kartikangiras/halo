@@ -1,5 +1,5 @@
 {
-  "_note": "Phase 2 data generation settings. Models must be open weights under Apache 2.0 or MIT, from three different families; nothing from OpenAI or Meta. 'license' records what we checked on the model card.",
+  "_note": "Data generation settings. Models must be open weights under Apache 2.0 or MIT, from three different families; nothing from OpenAI or Meta. 'license' records what we checked on the model card.",
   "seed": 20261204,
   "providers": {
     "nebius": {

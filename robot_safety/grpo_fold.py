@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Join two LoRA adapters on the same modules into one, exactly: the main recipe's adapter and the Phase 5 adapter
+"""Join two LoRA adapters on the same modules into one, exactly: the main recipe's adapter and the GRPO adapter
 trained on top of it, on the main recipe merged into the base.
 
-    python3 grpo_fold.py --first <main recipe's adapter> --second <phase 5 adapter> --out <folded adapter>
+    python3 grpo_fold.py --first <main recipe's adapter> --second <GRPO adapter> --out <folded adapter>
 
 A LoRA module adds scale x B.A to a weight, with scale = lora_alpha / r. Stacking both adapters' A along the rank,
 and their B times their own scale side by side, gives one adapter of rank r1 + r2 at scale 1 whose update is the sum

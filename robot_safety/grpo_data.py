@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5 data: the prompts our model answers, which answers White Circle scores, and the offline GRPO rows.
+"""Data for the GRPO round: the prompts our model answers, which answers White Circle scores, and the offline GRPO rows.
 
     python3 robot_safety/grpo_data.py prompts     # data/grpo/prompts.jsonl from the training rows
     modal run robot_safety/modal_grpo.py::sample  # our model answers each prompt 4 times (grpo_sample.py)
@@ -195,7 +195,7 @@ def val_flips(rows, baseline):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("step", choices=["prompts", "select", "build", "val"])
-    ap.add_argument("--data", default=DATA, help="the Phase 5 folder (default: data/grpo)")
+    ap.add_argument("--data", default=DATA, help="the GRPO round's folder (default: data/grpo)")
     ap.add_argument("--train", default=TRAIN, help="the training rows (default: data/sft/train.jsonl)")
     ap.add_argument("--limit", type=int, default=0, help="prompts: a seeded sample of N rows (default: all)")
     ap.add_argument("--wc-groups", type=int, default=1500, help="select: groups White Circle scores (default 1500)")

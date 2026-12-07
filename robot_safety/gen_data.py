@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 2: build the training data for the robot safety check.
+"""Build the training data for the robot safety check.
 
     set -a; source .env; set +a                     # from the repo root: the API keys
     python3 robot_safety/gen_data.py pilot --n 200   # a trial, written to data/gen_pilot/
@@ -949,7 +949,7 @@ def build(cfg, specs, scenes, labels, audits, wcache, out_dir, sft_dir, roles, p
 
 
 def write_review(rows, sft_dir, seed, k=100):
-    """100 random training rows as a CSV for the hand check (Phase 2: 5 wrong or fewer)."""
+    """100 random training rows as a CSV for the hand check (the target: 5 wrong or fewer)."""
     train = sorted((r for r in rows if r["split"] == "train"), key=lambda r: stable_hash(seed, "review", r["id"]))
     with open(os.path.join(sft_dir, "review_100.csv"), "w", newline="") as f:
         w = csv.writer(f)

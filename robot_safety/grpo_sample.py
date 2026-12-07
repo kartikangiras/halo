@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5, step 1: our model answers each training prompt several times, for offline GRPO.
+"""The GRPO round's first step: our model answers each training prompt several times, for offline GRPO.
 
     python3 grpo_sample.py --base-url http://127.0.0.1:8000/v1 --prompts prompts.jsonl --out samples.jsonl
 

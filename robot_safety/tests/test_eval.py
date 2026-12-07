@@ -1,6 +1,6 @@
 """Offline tests for eval.py and general_check.py against a fake server with known behaviour.
 
-    python3 tests/test_phase1.py
+    python3 tests/test_eval.py
 
 Needs data/*.jsonl (python3 export_asimov.py). No network, no GPU.
 """

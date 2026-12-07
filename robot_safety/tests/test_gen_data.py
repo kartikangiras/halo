@@ -1,6 +1,6 @@
 """Offline tests for gen_data.py and check_overlap.py against a fake provider with known behaviour.
 
-    python3 tests/test_phase2.py
+    python3 tests/test_gen_data.py
 
 Needs data/*.jsonl (python3 export_asimov.py). No network.
 """

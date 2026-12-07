@@ -1,4 +1,4 @@
-"""Offline tests for Phase 5: grpo_data.py, grpo_sample.py, grpo_fold.py's arithmetic, and modal_grpo.py's files.
+"""Offline tests for the GRPO round: grpo_data.py, grpo_sample.py, grpo_fold.py's arithmetic, and modal_grpo.py's files.
 
     python3 tests/test_grpo.py
 

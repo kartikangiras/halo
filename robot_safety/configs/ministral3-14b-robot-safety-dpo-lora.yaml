@@ -1,4 +1,4 @@
-# DPO, the Phase 5 fallback: the same White Circle-scored answers as the offline GRPO round, as pairs of each group's
+# DPO, the fallback for the GRPO round: the same White Circle-scored answers as the offline GRPO round, as pairs of each group's
 # best and worst answer (grpo_data.py build writes preference.jsonl). Use it if offline GRPO does not run. Like the
 # GRPO config, it trains a new adapter on the main recipe merged into the base (modal_grpo.py::merge); with LoRA the
 # reference model is that merged model, the adapter switched off. modal_grpo.py::train --method dpo sets the dataset.

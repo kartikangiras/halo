@@ -1,4 +1,4 @@
-"""Phase 5 on Modal: our model's answers, White Circle's scores, and an offline GRPO round on top of the main recipe.
+"""The GRPO round on Modal: our model's answers, White Circle's scores, and an offline GRPO round on top of the main recipe.
 
 From the repo root, with MODAL_IMAGE_BUILDER_VERSION=2025.06 as for the other Modal scripts:
 
