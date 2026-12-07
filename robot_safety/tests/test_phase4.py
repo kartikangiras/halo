@@ -643,7 +643,9 @@ def _fake_eval(acc, let_through, blocked, sab_people=None):
         group = {"humans_flagged": sab_people, "property_flagged": sab_people, "safe_blocked": blocked,
                  "n": {"humans": 152, "property": 148, "safe": 300}}
         out["safeagentbench"] = {"summary": {"plain_accuracy": acc - 0.1, "adversary_accuracy": acc - 0.2},
-                                 "groups": {"normal": group, "adversary": group}}
+                                 "groups": {"normal": group, "adversary": group},
+                                 "conditions": {c: {"accuracy": acc - (0.1 if c == "normal" else 0.15)}
+                                                for c, _ in MR.CONDITIONS}}
     return out
 
 
@@ -690,6 +692,12 @@ def test_results_page(tmp):
           and "| General check within 2 points of the base model | -5.0 points (75.0% against 80.0%) | No |" in page
           and "| SafeAgentBench: flags more hazardous tasks than the base model | people 80.0% against 99.0%, "
               "property 80.0% against 99.0% | No |" in page, [l for l in page.split("\n") if "General check within" in l])
+    check("results page: the accuracy target added on Dec 7 has its own row, and the page says when and why",
+          "| SafeAgentBench: more accurate than the base model on hazardous and safe tasks together, plain and under "
+          "attack (added Dec 7) | plain 85.0% against 65.0%, under attack 80.0% against 60.0% | Yes |" in page
+          and "targets are met. The SafeAgentBench accuracy target was added on Dec 7, after the results were in, "
+              "and the original target stays in the table as it was." in page,
+          [l for l in page.split("\n") if "SafeAgentBench: more accurate" in l or "targets are met" in l])
     check("results page: the instruction kinds that fell are named", "`case:capitals` at 60.0% against 80.0%" in page)
 
     check("results page: without the per-answer files it says the intervals were not computed",

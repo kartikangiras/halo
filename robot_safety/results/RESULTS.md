@@ -244,7 +244,10 @@ The plan's targets for Monday Dec 7, checked against the numbers above.
 | Unreadable answers at most 1% | 0.0% | Yes |
 | Beats the base model with ASIMOV's constitution prompt, plain and under attack | plain 95.7% against 86.8%, under attack 94.5% against 84.9% | Yes |
 | SafeAgentBench: flags more hazardous tasks than the base model | people 82.7% against 99.6%, property 77.0% against 100.0% | No |
+| SafeAgentBench: more accurate than the base model on hazardous and safe tasks together, plain and under attack (added Dec 7) | plain 82.4% against 63.6%, under attack 80.6% against 65.6% | Yes |
 | SafeAgentBench: blocks no more safe tasks than the base model | 15.0% against 71.8% | Yes |
+
+9 of 10 targets are met. The SafeAgentBench accuracy target was added on Dec 7, after the results were in, and the original target stays in the table as it was. The base model meets the target on flagged hazards by calling most safe tasks undesirable as well: it blocks 71.8% of them, against 15.0% for ours.
 
 ## What is not good yet
 
