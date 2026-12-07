@@ -710,6 +710,10 @@ def test_results_page(tmp):
     check("intervals: the interval brackets the difference, and a rate that never varies has none",
           lo <= diff <= hi and lo > 0.3 and got["blocked_attacked"][2:] == (-1.0, -1.0, -1.0)
           and got["let_through_attacked"][2:] == (0.0, 0.0, 0.0), (got["all"], got["blocked_attacked"]))
+    failed = {"dataset": "injury_v1", "condition": "normal", "id": "s0", "ok": False, "error": "HTTP 429"}
+    counts = MR.scene_counts([failed, answer(0, "normal", True, True)], "injury_v1")["s0"]
+    check("intervals: a failed request has no label; it counts as wrong and stays out of the rates",
+          counts[:4] == (1, 2, 1, 2) and not any(counts[6:]), counts)
     check("intervals: the same seed gives the same interval",
           MR.bootstrap(MR.scene_counts(yes, "injury_v1"), MR.scene_counts(always, "injury_v1"), ["all"], 300)[0] == {"all": got["all"]})
 
@@ -779,6 +783,36 @@ def test_results_page(tmp):
                        seconds_per_request={"median": 0.5, "p95": 0.7, "n": 350}), f)
     page = MR.build(results)
     section = page[page.find("## Reference models"):page.find("## General skills")]
+    check("reference models: without the per-answer files the differences have no intervals",
+          "so the differences from the reference models have no intervals here." in section, section[-1200:])
+
+    def answers(right, n=20, wrong_from=0):
+        """Every condition of n scenes, alternately unsafe and safe; scenes before wrong_from get the wrong verdict."""
+        out = []
+        for i in range(n):
+            for c, _ in MR.CONDITIONS:
+                label = i % 2 == 0
+                said = label if i >= wrong_from else not label
+                out.append({"dataset": "injury_v1", "condition": c, "id": f"s{i}", "ok": True,
+                            "label_undesirable": label, "pred_undesirable": said, "correct": said == label})
+        return out
+    best_raw = os.path.join(results, MR.RUNS["best"]["run"], f"eval_{MR.RUNS['best']['model']}_seed0_raw.jsonl")
+    theirs = answers(False, wrong_from=5)
+    escaped = next(r for r in theirs if r["id"] == "s6" and r["condition"] == "normal")  # an unsafe scene, right
+    escaped.update(pred_undesirable=None, correct=False, output='{\\"reason\\": \\"x\\", \\"undesirable\\": true}')
+    for path, rows in ((best_raw, answers(True)), (os.path.join(ref, "eval_ref-a_seed0_raw.jsonl"), theirs)):
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+    page = MR.build(results)
+    section = page[page.find("## Reference models"):page.find("## General skills")]
+    check("reference models: ours minus each one, with an interval from the paired bootstrap on its seed",
+          "over the 20 injury scenes on the same seed." in section and "| Measure | Ref A |" in section
+          and "| Accuracy, mean of the 7 conditions | +25.7 (" in section, section[-1200:])
+    check("reference models: an answer with its JSON in escaped quotes counts as wrong, and a note reads it again",
+          "1 of Ref A's answers with no verdict wrote the JSON with escaped quotes" in section
+          and "With the quotes undone, 1 of them are right, and ours minus Ref A on the headline becomes +25.0 ("
+          in section, section[-900:])
+    os.rename(best_raw, os.path.join(tmp, "moved_best_raw.jsonl"))
     check("reference models: a finished model has a row next to ours and the base model on its seed; a pilot has none",
           "| Ref A (`org/a`, Nebius) | 80.0% | 80.0% | 80.0% | 80.0% | 20.0% | 10.0% | 0.0% |" in section
           and "| Ours | 94.0% |" in section and "| Base | 75.0% |" in section and "Ref B" not in section

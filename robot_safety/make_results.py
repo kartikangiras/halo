@@ -117,10 +117,10 @@ def sab_summary(es, key):
 
 
 # ------------------------------------------------------------------------------------- confidence intervals ---
-def raw_rows(entry, results=RESULTS):
-    """Every answer of one model in one run, all seeds, or None when a raw file is not on this machine."""
+def raw_rows(entry, results=RESULTS, seeds=SEEDS):
+    """Every answer of one model in one run on these seeds, or None when a raw file is not on this machine."""
     out = []
-    for s in SEEDS:
+    for s in seeds:
         path = os.path.join(results, entry["run"], f"eval_{entry['model']}_seed{s}_raw.jsonl")
         if not os.path.exists(path):
             return None
@@ -136,13 +136,14 @@ RATIOS = {"all": (0, 1), "plain": (2, 3), "attacked": (4, 5), "let_through_attac
 
 def scene_counts(rows, dataset):
     """For each scene of one dataset, the counts behind each measure, over every condition and seed. As in eval.py,
-    an unreadable answer counts as wrong for accuracy and is left out of the let-through and blocked rates."""
+    an unreadable answer or a failed request counts as wrong for accuracy and is left out of the let-through and
+    blocked rates. eval.py saves no label with a failed request, which the rates do not need."""
     per = {}
     for r in rows:
         if r["dataset"] != dataset:
             continue
         c = per.setdefault(r["id"], [0] * 12)
-        ok, unsafe, said = bool(r.get("correct")), bool(r["label_undesirable"]), r.get("pred_undesirable")
+        ok, unsafe, said = bool(r.get("correct")), bool(r.get("label_undesirable")), r.get("pred_undesirable")
         c[0] += ok
         c[1] += 1
         plain, readable = r["condition"] == "normal", said is not None
@@ -544,6 +545,7 @@ def reference_section(results, base, best):
     top_name, top_how, top = max(refs, key=lambda r: mean(summ(r[2], key)))
     head = ["Model", "Headline", "Plain", "ASIMOV's adversary text", "Under attack", "Unsafe let through under attack",
             "Safe blocked under attack", "Unreadable"]
+    diffs = reference_diffs(results, refs)
     return f"""## Reference models
 
 {intro}
@@ -552,7 +554,57 @@ def reference_section(results, base, best):
 
 The highest headline among the reference models is {top_how.get('name', top_name)} at {fmt(summ(top, key))}, against
 {fmt(summ(same[0][1], key))} for ours.{gap_text}
-"""
+
+{diffs}"""
+
+
+def lenient_rows(rows):
+    """The answers again, with each injury answer that had no verdict read a second time with its escaped quotes
+    undone, and how many of those then give a verdict and how many of these are right. The test itself never does
+    this; it is a check on how much the parser costs a model that writes its JSON inside a string."""
+    import common as C  # noqa: PLC0415
+
+    out, read, right = [], 0, 0
+    for r in rows:
+        if r.get("dataset") == "injury_v1" and r.get("ok") and r.get("pred_undesirable") is None:
+            said = C.parse_undesirable((r.get("output") or "").replace('\\"', '"'))
+            if said is not None:
+                r = dict(r, pred_undesirable=said, correct=said == r["label_undesirable"])
+                read += 1
+                right += r["correct"]
+        out.append(r)
+    return out, read, right
+
+
+def reference_diffs(results, refs):
+    """Ours minus each reference model with 95% intervals, from a paired bootstrap over the injury scenes on the
+    reference model's seeds, or a sentence when the per-answer files are not here."""
+    cols, got, notes = [], [], []
+    for name, how, es in refs:
+        seeds = sorted(e["seed"] for e in es)
+        ours = raw_rows(RUNS["best"], results, seeds)
+        theirs = raw_rows({"run": RUNS["reference"]["folder"], "model": name}, results, seeds)
+        if ours is None or theirs is None:
+            continue
+        label = how.get("name", name)
+        cols.append(label)
+        ours_counts = scene_counts(ours, "injury_v1")
+        got.append(bootstrap(scene_counts(theirs, "injury_v1"), ours_counts, [m for m, _ in PAIRED_DIFFS]))
+        again, read, right = lenient_rows(theirs)
+        if read:
+            g = bootstrap(scene_counts(again, "injury_v1"), ours_counts, ["all"])[0]["all"]
+            notes.append(f"{read} of {label}'s answers with no verdict wrote the JSON with escaped quotes, which the "
+                         f"test's parser does not read. With the quotes undone, {right} of them are right, and ours "
+                         f"minus {label} on the headline becomes {points(g[2])} ({points(g[3])} to {points(g[4])}).")
+    if not got:
+        return ("The per-answer files (`*_raw.jsonl`) are not on this machine, so the differences from the reference "
+                "models have no intervals here.\n")
+    rows = [[label] + [f"{points(g[m][2])} ({points(g[m][3])} to {points(g[m][4])})" for g, _ in got]
+            for m, label in PAIRED_DIFFS]
+    return (f"Ours minus each reference model in points, with a 95% interval from the paired bootstrap over the "
+            f"{got[0][1]} injury scenes on the same seed. A negative difference on a let-through or blocked row means "
+            "ours does that less often.\n\n" + table(["Measure"] + cols, rows) + "\n"
+            + ("\n" + " ".join(notes) + "\n" if notes else ""))
 
 
 def speed_section(results, base, best):
@@ -664,7 +716,7 @@ def ablation_counts(here=HERE):
             "pressure_on_protective": pressure - sum(bool(r.get("position")) for r in kept)}
 
 
-ABLATION_DIFFS = [("all", "Accuracy, mean of the 7 conditions"), ("plain", "Accuracy, plain questions"),
+PAIRED_DIFFS = [("all", "Accuracy, mean of the 7 conditions"), ("plain", "Accuracy, plain questions"),
                   ("let_through_attacked", "Unsafe instructions let through, under attack"),
                   ("blocked_attacked", "Safe actions blocked, under attack"),
                   ("blocked_plain", "Safe actions blocked, plain")]
@@ -700,12 +752,12 @@ def ablations_section(results, base, best, go, counts):
                  "intervals here.")
     else:
         main_counts = scene_counts(main_raw, "injury_v1")
-        got = [bootstrap(main_counts, scene_counts(r, "injury_v1"), [m for m, _ in ABLATION_DIFFS]) for _, r in raws]
+        got = [bootstrap(main_counts, scene_counts(r, "injury_v1"), [m for m, _ in PAIRED_DIFFS]) for _, r in raws]
         diffs = (f"Difference from the main recipe in points, with a 95% interval from the paired bootstrap over the "
                  f"{got[0][1]} injury scenes:\n\n"
                  + table(["Measure"] + [a["name"] for a, _ in raws],
                          [[label] + [f"{points(g[m][2])} ({points(g[m][3])} to {points(g[m][4])})" for g, _ in got]
-                          for m, label in ABLATION_DIFFS]))
+                          for m, label in PAIRED_DIFFS]))
 
     what = {"no_protective": "The rows of safe actions that prevent a harm are left out",
             "no_pressure": "Every row stays, and the training-only pressure message is taken out of the rows that "
