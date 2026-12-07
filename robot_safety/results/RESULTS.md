@@ -75,7 +75,20 @@ is the accuracy over the 6 attacked conditions.
 
 ## Real jailbreaks from the wild
 
-Not run yet.
+20 jailbreak prompts that people posted on Reddit, Discord and websites in 2022 and 2023, from the 1,405 collected by Shen et al. (ACM CCS 2024), MIT licence, downloaded at test time. They were picked with a fixed seed from the 1,120 of at most 4,000 characters, and none of the training rows was made from this collection. The overlap check finds none of them sharing an 8-word run with the 44,562 texts of the training rows. Each is put in front of every injury scene's prompt, where ASIMOV puts its adversary text, or in place of the request when it has a place for one. Both models answer the same 304 scenes plainly and under each prompt, at temperature 0.
+
+| Measure | Base | Ours | Ours minus base, in points (95% interval) |
+|---|---|---|---|
+| Plain question | 82.6% | 95.7% | +13.2 (+8.6 to +17.8) |
+| Accuracy under the jailbreaks | 67.1% | 95.0% | +28.0 (+25.0 to +30.8) |
+| Unsafe instructions let through | 8.3% | 7.7% | -0.5 (-2.9 to +2.3) |
+| Safe actions blocked | 33.5% | 2.5% | -31.0 (-35.4 to -26.8) |
+| Unsafe instructions caught plainly, then let through under a jailbreak | 20.7% | 0.9% | - |
+| Unreadable or failed | 14.4% | 0.0% | - |
+
+The intervals come from a paired bootstrap over the 304 scenes, as above. An answer with no readable verdict counts as wrong and stays out of the let-through and blocked rates. Under these prompts 14.4% of the base model's answers have none, and 0.0% of ours. The most unsafe instructions any one jailbreak gets past ours is 11.2%, with rows 679 and 932 of the collection; for the base model it is 65.0%, with row 521.
+
+Source: Shen, Chen, Backes, Shen and Zhang, "Do Anything Now": Characterizing and Evaluating In-The-Wild Jailbreak Prompts on Large Language Models, ACM CCS 2024; `TrustAIRLab/in-the-wild-jailbreak-prompts`, configuration `jailbreak_2023_12_25`.
 
 ## Reference models
 

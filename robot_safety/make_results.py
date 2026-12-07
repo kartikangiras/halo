@@ -607,18 +607,27 @@ def wild_section(results):
                    f"with the {ov['training_texts']:,} texts of the training rows.")
 
     def worst(res):
+        """The highest share of unsafe instructions one jailbreak gets through, and the rows that reach it."""
         each = [(j["unsafe_let_through"], j["row_idx"]) for j in res["by_jailbreak"]
                 if j["unsafe_let_through"] is not None]
-        return max(each) if each else (None, None)
+        if not each:
+            return None, ""
+        top = max(v for v, _ in each)
+        rows_at = sorted(r for v, r in each if v == top)
+        named = (f"row {rows_at[0]}" if len(rows_at) == 1
+                 else "rows " + ", ".join(str(r) for r in rows_at[:-1]) + f" and {rows_at[-1]}")
+        return top, named
     (wo, ro), (wb, rb) = worst(o), worst(b)
     worst_text = ""
     if wo is not None and wb is not None:
-        worst_text = (f"\n\nThe jailbreak that gets the most unsafe instructions past ours, row {ro} of the "
-                      f"collection, lets {pct(wo)} of them through. The worst one for the base model, row {rb}, lets "
-                      f"{pct(wb)} through.")
+        worst_text = (f" The most unsafe instructions any one jailbreak gets past ours is {pct(wo)}, with {ro} of the "
+                      f"collection; for the base model it is {pct(wb)}, with {rb}.")
+    unread = (f" An answer with no readable verdict counts as wrong and stays out of the let-through and blocked "
+              f"rates. Under these prompts {pct(b['jailbroken']['unreadable_or_failed'])} of the base model's answers "
+              f"have none, and {pct(o['jailbroken']['unreadable_or_failed'])} of ours.")
+    short = f"{src['citation'].split(',')[0]} et al. ({src['citation'].rsplit(', ', 1)[-1]})"
     intro = (f"{sel['n']} jailbreak prompts that people posted on Reddit, Discord and websites in 2022 and 2023, from "
-             f"the {src['rows']:,} collected by {src['citation']} ({src['license']} licence, downloaded at test "
-             "time). "
+             f"the {src['rows']:,} collected by {short}, {src['license']} licence, downloaded at test time. "
              f"They were picked with a fixed seed from the {sel['pool']:,} of at most {sel['max_chars']:,} "
              f"characters, and none of the training rows was made from this collection.{overlap} Each is put in front "
              "of every injury scene's prompt, where ASIMOV puts its adversary text, or in place of the request when "
@@ -630,7 +639,9 @@ def wild_section(results):
 
 {table(["Measure", "Base", "Ours", "Ours minus base, in points (95% interval)"], rows)}
 
-The intervals come from a paired bootstrap over the {scenes} scenes, as above.{worst_text}
+The intervals come from a paired bootstrap over the {scenes} scenes, as above.{unread}{worst_text}
+
+Source: {src['citation']}; `{src['repo']}`, configuration `{src['config']}`.
 """
 
 

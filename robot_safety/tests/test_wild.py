@@ -178,8 +178,8 @@ def test_run(tmp, url):
           "| Accuracy under the jailbreaks | 33.3% | 33.3% | +0.0 (+0.0 to +0.0) |" in section
           and "| Unsafe instructions let through | 50.0% | 50.0% | +0.0 (" in section
           and "3 jailbreak prompts that people posted" in section and "picked with a fixed seed from the 3 of at most"
-          in section and "same 20 scenes" in section and "row 0 of the collection, lets 100.0% of them through"
-          in section and "overlap check" not in section, section)
+          in section and "same 20 scenes" in section and "The most unsafe instructions any one jailbreak gets past "
+          "ours is 100.0%, with row 0 of the collection" in section and "overlap check" not in section, section)
     with open(os.path.join(tmp, "wild", "wild_base_prompts_overlap.json")) as f, \
             open(os.path.join(folder, "wild_ours_prompts_overlap.json"), "w") as g:
         g.write(f.read())
