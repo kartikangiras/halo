@@ -49,9 +49,10 @@ def test_units():
                           "max_tokens_field": "max_completion_tokens"}, 0, "injury_v1", 0, "o.json")
     check("command: a model that refuses temperature 0 gets none, and its provider's name for the token cap",
           "--no-temperature" in gpt and gpt[gpt.index("--max-tokens-field") + 1] == "max_completion_tokens", gpt)
-    capped = R.eval_command(dict(m, rpm=14), 0, "injury_v1", 0, "o.json")
+    capped = R.eval_command(dict(m, rpm=14, timeout=600), 0, "injury_v1", 0, "o.json")
     check("command: an earlier run's answers are kept unless --force, and a model with an rpm is asked under it",
-          "--resume" in cmd and "--rpm" not in cmd and capped[capped.index("--rpm") + 1] == "14"
+          "--resume" in cmd and "--rpm" not in cmd and "--timeout" not in cmd
+          and capped[capped.index("--rpm") + 1] == "14" and capped[capped.index("--timeout") + 1] == "600"
           and "--resume" not in R.eval_command(m, 0, "injury_v1", 0, "o.json", resume=False), capped)
     listed = {("openrouter", "openai/g"): (2.0, 10.0)}
     check("price: a provider with no price list takes OpenRouter's price for the same model (price_as)",

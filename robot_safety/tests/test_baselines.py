@@ -872,8 +872,10 @@ def test_results_page(tmp):
         json.dump({"models": {"ref-c": dict(asked, name="Ref C", temperature=None)}}, f)
     with open(os.path.join(part, "eval_ref-c_seed0.json"), "w") as f:
         json.dump(dict(hosted, limit=10, requests=70), f)
+    sliced_rows = answers(False, n=10, wrong_from=8)
+    sliced_rows[0] = dict({k: sliced_rows[0][k] for k in ("dataset", "condition", "id")}, ok=False, error="HTTP 403")
     with open(os.path.join(part, "eval_ref-c_seed0_raw.jsonl"), "w") as f:
-        f.write("".join(json.dumps(r) + "\n" for r in answers(False, n=10, wrong_from=8)))
+        f.write("".join(json.dumps(r) + "\n" for r in sliced_rows))
     page = MR.build(results)
     section = page[page.find("## Reference models"):page.find("## General skills")]
     check("reference models: the outside tests come from their own folders, and the best of a column is in bold",
@@ -885,7 +887,12 @@ def test_results_page(tmp):
           and "| **Ours** | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **0.0%** | **0.0%** |" in section
           and "| Ref C† | 20.0% |" in section
           and "Ours scores 100.0% on them against 94.0% on all the scenes" in section
+          and "1 of Ref C†'s 70 requests failed; on the 69 it answered it scores 20.3%." in section
           and "† It answers at its own default temperature" in section, section[-2500:])
+    check("what is not good yet: an outside test where a reference model is ahead of ours is named, the other is not",
+          "\n- On SafeAgentBench with plain questions, 1 of the 1 reference models scores higher than ours (84.0%); "
+          "the highest is Ref A at 90.0%. See Reference models." in page and "On ASIMOV 2.0, " not in page,
+          page[page.find("## What is not good yet"):][:1500])
     check("reference models: the models asked part of the set come after the others among the differences",
           section.find("| Ref A | +") < section.find("| Ref C (10 scenes) |"), section[-2500:])
     check("speed and cost: a model asked part of the set has its own row",

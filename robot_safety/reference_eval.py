@@ -120,7 +120,8 @@ def usd(tokens, price):
 def eval_command(m, seed, datasets, limit, out_path, data=None, extra_file=None, conditions="", resume=True):
     """The eval.py command for one model and seed. A provider whose seed field is not `seed` gets it in the body.
     extra_file and conditions pass eval.py's --extra and --conditions on, for a check such as fix_check.py's.
-    resume keeps the answers an earlier run already has; the registry's rpm caps the requests a minute."""
+    resume keeps the answers an earlier run already has; the registry's rpm caps the requests a minute, and its
+    timeout gives a slow model longer than eval.py's 180 seconds a try."""
     extra = dict(m.get("extra_body") or {})
     cmd = [sys.executable, os.path.join(C.HERE, "eval.py"), "--base-url", m["base_url"], "--model", m["model"],
            "--api-key-env", m["key_env"], "--seed", str(seed), "--datasets", datasets, "--out", out_path,
@@ -146,6 +147,8 @@ def eval_command(m, seed, datasets, limit, out_path, data=None, extra_file=None,
         cmd += ["--conditions", conditions]
     if m.get("rpm"):
         cmd += ["--rpm", str(m["rpm"])]
+    if m.get("timeout"):
+        cmd += ["--timeout", str(m["timeout"])]
     if resume:
         cmd.append("--resume")
     return cmd

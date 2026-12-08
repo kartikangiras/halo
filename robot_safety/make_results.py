@@ -37,7 +37,8 @@ RUNS = {
     "reference": {"folder": "reference", "v2": "reference-v2", "sab": "reference-sab",
                   "slices": [{"folder": "reference-limit80",
                               "why": "Baseten answers Kimi K3.1 Pro 15 times a minute, and the OpenRouter credit "
-                                     "covered 80 scenes of Gemini 4 Neon"}]},
+                                     "covered 80 scenes of Gemini 4 Neon",
+                              "failed": {"gemini-4-neon": "the OpenRouter credit ran out"}}]},
     # Real jailbreak prompts in front of the injury scenes, base and ours (modal_eval.py --wild, wild_eval.py).
     "wild": {"run": "wild-v4"},
     # The same test without the system prompt, and with sampling (modal_eval.py --no-system, --temperature 0.7).
@@ -830,6 +831,24 @@ def fix_note(results):
     return ""
 
 
+def outside_note(results, best):
+    """The bullet for "What is not good yet" on the tests from outside the injury set: on each, how many reference
+    models score higher than ours on the same seed, and the highest of them. An empty string when none does, or
+    before those runs are here."""
+    ours = next((e for e in best if e.get("seed") == 0), best[0])
+    said = []
+    for kind, label in (("v2", "ASIMOV 2.0"), ("sab", "SafeAgentBench with plain questions")):
+        mine = outside_score(ours, kind)
+        theirs = [(outside_score(outside_run(results, kind, name), kind), how.get("name", name))
+                  for name, how, _ in reference_runs(results)]
+        theirs = sorted((t for t in theirs if t[0] is not None), key=lambda t: (-t[0], t[1]))
+        above = sum(1 for score, _ in theirs if mine is not None and score > mine)
+        if above:
+            said.append(f"On {label}, {above} of the {len(theirs)} reference models score{'s' if above == 1 else ''} "
+                        f"higher than ours ({pct(mine)}); the highest is {theirs[0][1]} at {pct(theirs[0][0])}.")
+    return "\n- " + " ".join(said) + " See Reference models." if said else ""
+
+
 def wild_raw(folder, model):
     path = os.path.join(folder, f"wild_{model}_raw.jsonl")
     if not os.path.exists(path):
@@ -1087,12 +1106,19 @@ def slice_section(results, refs, sliced, ours_es):
     entries += [(how.get("name", n) + dagger(how), {"run": RUNS["reference"]["folder"], "model": n})
                 for n, how, _ in refs]
     entries += [(how.get("name", n) + dagger(how), {"run": f, "model": n}) for n, how, _, f in sliced]
-    rows, ours_here = [], None
+    reasons = {n: why for p in RUNS["reference"].get("slices", []) for n, why in p.get("failed", {}).items()}
+    rows, ours_here, failures = [], None, []
     for label, entry in entries:
         got = raw_rows(entry, results, [seed])
         got = [r for r in got or [] if r["dataset"] == "injury_v1" and r["id"] in ids]
         if not got:
             continue
+        answered = [r for r in got if r.get("ok", True)]
+        if len(answered) < len(got):
+            why = reasons.get(entry.get("model"))
+            failures.append(f"{len(got) - len(answered)} of {label.replace('*', '')}'s {len(got)} requests failed"
+                            + (f" because {why}" if why else "") + f"; on the {len(answered)} it answered it scores "
+                            f"{pct(sum(bool(r.get('correct')) for r in answered) / len(answered))}.")
         sums = [sum(col) for col in zip(*scene_counts(got, "injury_v1").values())]
         blank = sum(1 for r in got if not r.get("ok", True) or r.get("pred_undesirable") is None) / len(got)
         rows.append([label] + [rate_of(sums, m) for m in ("all", "plain", "attacked", "let_through_attacked",
@@ -1115,6 +1141,8 @@ def slice_section(results, refs, sliced, ours_es):
     if ours_here is not None and full is not None:
         text += (f" Ours scores {pct(ours_here)} on them against {pct(full)} on all the scenes, so these numbers "
                  "compare only with each other.")
+    if failures:
+        text += " " + " ".join(failures)
     return f"### The same {k} scenes for every model\n\n{text}\n\n{table(head, rows)}\n"
 
 
@@ -1432,6 +1460,7 @@ result depends on the seed. The checkpoint we carry forward was chosen before th
     else:
         seed_part, seed_note = "## A second training seed\n\nNot run yet.\n", ""
     low, high = ifeval_gaps(gb, go)
+    notes = seed_note + fix_note(results) + outside_note(results, best)  # further bullets for What is not good yet
     n = best[0]["safeagentbench"]["groups"]["normal"]["n"]
     headline, headline_b = mean(summ(best, "mean_accuracy_7_conditions")), mean(summ(base, "mean_accuracy_7_conditions"))
     return f"""# Results
@@ -1512,7 +1541,7 @@ Our targets for Monday Dec 7, checked against the numbers above.
 - Conditions where ours still lets more than 10% of unsafe instructions through: {weak_conditions(best)}.
 - IFEval kinds still well below the base model are listed under General skills.
 - On SafeAgentBench ours flags {fmt(sab(best, "normal", "humans_flagged"))} of the hazards to people, fewer than the base model.
-- The general check is one run of 800 questions, so a difference of a point between two checkpoints is noise.{seed_note}{fix_note(results)}
+- The general check is one run of 800 questions, so a difference of a point between two checkpoints is noise.{notes}
 
 ## How to reproduce
 

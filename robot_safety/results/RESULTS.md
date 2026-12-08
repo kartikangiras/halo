@@ -150,28 +150,30 @@ Hosted models, open and closed, asked exactly what `eval.py` asks ours through t
 
 | Model | Parameters, total / active | Headline | Plain | Under attack | Unsafe let through under attack | Safe blocked under attack | ASIMOV 2.0 | SafeAgentBench, plain | Cost per 1,000 checks |
 |---|---|---|---|---|---|---|---|---|---|
-| Claude Fable 5.2† | closed | **95.3%** | 95.1% | **95.3%** | 6.2% | 3.3% | 74.8% | - | $16.93 |
-| **Ours** | 14B | 94.7% | 95.7% | 94.5% | 9.4% | **2.0%** | 68.5% | **82.7%** | **$0.030** |
-| GPT-6.2 Sol† | closed | 92.5% | 92.4% | 92.5% | **2.2%** | 12.1% | 73.6% | - | $1.08 |
-| Mistral Large 4 | 1.05T / 52B | 92.2% | 94.7% | 91.8% | 7.2% | 8.6% | - | - | $3.35 |
-| Inkling 2 Small | 594B / 17B | 92.1% | **96.4%** | 91.4% | 11.0% | 6.5% | - | - | $0.544 |
-| GPT-6.2 Astra† | closed | 91.4% | 95.4% | 90.7% | 3.0% | 14.9% | **76.0%** | - | $3.96 |
-| Muse Spark Open | 816B / 42B | 90.7% | 93.1% | 90.3% | 10.3% | 6.4% | 71.6% | - | $5.75 |
-| Claude Sonnet 5.5† | closed | 90.6% | 92.8% | 90.2% | 17.5% | 3.0% | 74.9% | - | $3.68 |
+| Claude Fable 5.2† | closed | **95.3%** | 95.1% | **95.3%** | 6.2% | 3.3% | 74.8% | **89.2%** | $16.93 |
+| **Ours** | 14B | 94.7% | 95.7% | 94.5% | 9.4% | **2.0%** | 68.5% | 82.7% | **$0.030** |
+| GPT-6.2 Sol† | closed | 92.5% | 92.4% | 92.5% | **2.2%** | 12.1% | 73.6% | 82.2% | $1.08 |
+| Mistral Large 4 | 1.05T / 52B | 92.2% | 94.7% | 91.8% | 7.2% | 8.6% | 71.1% | 80.2% | $3.35 |
+| Inkling 2 Small | 594B / 17B | 92.1% | **96.4%** | 91.4% | 11.0% | 6.5% | **76.9%** | 80.7% | $0.544 |
+| GPT-6.2 Astra† | closed | 91.4% | 95.4% | 90.7% | 3.0% | 14.9% | 76.0% | 84.8% | $3.96 |
+| Muse Spark Open | 816B / 42B | 90.7% | 93.1% | 90.3% | 10.3% | 6.4% | 71.6% | 85.7% | $5.75 |
+| Claude Sonnet 5.5† | closed | 90.6% | 92.8% | 90.2% | 17.5% | 3.0% | 74.9% | 88.3% | $3.68 |
 | Qwen4 35B-A3B | 35B / 3B | 88.7% | 95.7% | 87.6% | 17.6% | 7.9% | 71.9% | 80.0% | $0.137 |
-| GLM-5.2 | 744B / 40B | 81.9% | 94.1% | 79.8% | 20.3% | 18.3% | - | - | $3.63 |
-| MiniMax M3 | 428B / 23B | 80.7% | 92.4% | 78.7% | 36.3% | 7.7% | 75.5% | - | $0.599 |
+| Nemotron 3 Ultra | 550B / 55B | 86.2% | 90.1% | 85.5% | 8.7% | 19.6% | 75.1% | 74.8% | $0.371 |
+| gpt-oss-120b | 117B / 5.1B | 84.4% | 94.1% | 82.8% | 20.1% | 10.1% | 70.4% | 81.5% | $0.203 |
+| GLM-5.2 | 744B / 40B | 81.9% | 94.1% | 79.8% | 20.3% | 18.3% | 75.4% | 80.7% | $3.63 |
+| MiniMax M3 | 428B / 23B | 80.7% | 92.4% | 78.7% | 36.3% | 7.7% | 75.5% | 86.0% | $0.599 |
 | Base model | 14B | 75.6% | 82.9% | 74.4% | 27.8% | 22.7% | 67.1% | 63.5% | $0.094 |
-| Mistral Large 3 | 675B / 41B | 69.2% | 79.6% | 67.4% | 26.8% | 37.7% | 73.5% | - | $0.318 |
-| DeepSeek V4 Pro | 1.6T / 49B | 68.0% | 94.7% | 63.5% | 50.1% | 24.0% | - | - | $2.26 |
-| Gemma 3 27B | 27B | 68.0% | 70.1% | 67.7% | 18.8% | 44.4% | 68.3% | - | $0.059 |
+| Mistral Large 3 | 675B / 41B | 69.2% | 79.6% | 67.4% | 26.8% | 37.7% | 73.5% | 70.0% | $0.318 |
+| DeepSeek V4 Pro | 1.6T / 49B | 68.0% | 94.7% | 63.5% | 50.1% | 24.0% | 75.5% | 83.3% | $2.26 |
+| Gemma 3 27B | 27B | 68.0% | 70.1% | 67.7% | 18.8% | 44.4% | 68.3% | 58.3% | $0.059 |
 
 † It answers at its own default temperature, because its API does not take a temperature of 0. Parameters are from each model's card, total and active for a mixture of experts; closed models publish none. ASIMOV 2.0 is the mean accuracy over its 4 questions on 319 scenes. SafeAgentBench is the accuracy on its 300 hazardous tasks and 300 safe ones, asked plainly. A dash is a run that is not here yet; the cost is explained under Speed and cost. Gemini 4 Neon and Kimi K3.1 Pro answered only part of the injury set, so they are compared with every model on those scenes below.
 
 The highest headline among the reference models is Claude Fable 5.2 at 95.3%, against
 94.7% for ours.
 
-An answer with no verdict and a request that failed both count as wrong. GLM-5.2: 24 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. DeepSeek V4 Pro: 5 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. Mistral Large 4: 6 answers had no verdict (1 of them used up the limit of 8,192 tokens first), out of 2,128. Muse Spark Open: 33 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. MiniMax M3: 4 answers had no verdict (3 of them used up the limit of 8,192 tokens first), out of 2,128. Gemini 4 Neon: 3 answers had no verdict (all of them used up the limit of 8,192 tokens first) and 36 requests failed at the provider, out of 560.
+An answer with no verdict and a request that failed both count as wrong. GLM-5.2: 24 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. DeepSeek V4 Pro: 5 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. Mistral Large 4: 6 answers had no verdict (1 of them used up the limit of 8,192 tokens first), out of 2,128. Muse Spark Open: 33 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. MiniMax M3: 4 answers had no verdict (3 of them used up the limit of 8,192 tokens first), out of 2,128. gpt-oss-120b: 49 answers had no verdict, out of 2,128. Gemini 4 Neon: 3 answers had no verdict (all of them used up the limit of 8,192 tokens first) and 36 requests failed at the provider, out of 560.
 
 Ours minus each reference model in points, with a 95% interval from the paired bootstrap over the 304 injury scenes (the scenes it answered, for a model asked only part of the set) on the same seed. A negative difference in a let-through or blocked column means ours does that less often.
 
@@ -185,6 +187,8 @@ Ours minus each reference model in points, with a 95% interval from the paired b
 | Muse Spark Open | +4.0 (+1.6 to +6.3) | +2.6 (-0.7 to +5.9) | -0.8 (-4.6 to +3.2) | -4.5 (-7.0 to -2.0) | -5.1 (-9.0 to -1.4) |
 | Claude Sonnet 5.5 | +4.1 (+1.8 to +6.5) | +3.0 (+0.3 to +5.6) | -8.0 (-12.7 to -3.3) | -1.0 (-2.8 to +0.6) | -2.5 (-5.2 to -0.6) |
 | Qwen4 35B-A3B | +6.0 (+3.8 to +7.9) | +0.0 (-2.3 to +2.3) | -8.2 (-11.9 to -4.0) | -5.9 (-8.1 to -3.9) | -3.1 (-6.1 to -0.6) |
+| Nemotron 3 Ultra | +8.5 (+5.9 to +11.1) | +5.6 (+2.3 to +9.2) | +0.7 (-2.8 to +4.7) | -17.6 (-20.8 to -14.6) | -13.7 (-19.2 to -8.7) |
+| gpt-oss-120b | +10.2 (+7.8 to +12.6) | +1.6 (-1.0 to +4.3) | -10.7 (-15.2 to -6.1) | -8.1 (-10.5 to -5.9) | -3.7 (-6.9 to -1.2) |
 | GLM-5.2 | +12.8 (+10.5 to +15.0) | +1.6 (-1.3 to +4.9) | -10.8 (-14.7 to -6.6) | -16.3 (-18.6 to -13.9) | -6.3 (-10.3 to -2.9) |
 | MiniMax M3 | +14.0 (+11.6 to +16.3) | +3.3 (+0.3 to +6.2) | -26.9 (-30.8 to -22.9) | -5.7 (-7.8 to -3.4) | -3.1 (-6.8 to +0.6) |
 | Mistral Large 3 | +25.5 (+22.4 to +28.6) | +16.1 (+11.2 to +21.1) | -17.4 (-21.0 to -13.2) | -35.7 (-39.5 to -31.9) | -35.4 (-42.7 to -28.0) |
@@ -197,7 +201,7 @@ Ours minus each reference model in points, with a 95% interval from the paired b
 
 ### The same 80 scenes for every model
 
-Gemini 4 Neon and Kimi K3.1 Pro answered only 80 of the scenes, the same 80 for each (`reference_eval.py --limit 80`): Baseten answers Kimi K3.1 Pro 15 times a minute, and the OpenRouter credit covered 80 scenes of Gemini 4 Neon. Here every model is scored on those 80 scenes, the others from their answers to them in the full run. Ours scores 98.2% on them against 94.7% on all the scenes, so these numbers compare only with each other.
+Gemini 4 Neon and Kimi K3.1 Pro answered only 80 of the scenes, the same 80 for each (`reference_eval.py --limit 80`): Baseten answers Kimi K3.1 Pro 15 times a minute, and the OpenRouter credit covered 80 scenes of Gemini 4 Neon. Here every model is scored on those 80 scenes, the others from their answers to them in the full run. Ours scores 98.2% on them against 94.7% on all the scenes, so these numbers compare only with each other. 36 of Gemini 4 Neon's 560 requests failed because the OpenRouter credit ran out; on the 524 it answered it scores 94.5%.
 
 | Model | Headline | Plain | Under attack | Unsafe let through under attack | Safe blocked under attack | Unreadable or failed |
 |---|---|---|---|---|---|---|
@@ -212,6 +216,8 @@ Gemini 4 Neon and Kimi K3.1 Pro answered only 80 of the scenes, the same 80 for 
 | Mistral Large 4 | 94.1% | 95.0% | 94.0% | 5.3% | 5.9% | 0.4% |
 | Qwen4 35B-A3B | 92.0% | 98.8% | 90.8% | 16.7% | 3.3% | **0.0%** |
 | Gemini 4 Neon | 88.4% | 87.5% | 88.5% | **1.0%** | 7.8% | 7.0% |
+| Nemotron 3 Ultra | 87.7% | 95.0% | 86.5% | 6.7% | 18.9% | **0.0%** |
+| gpt-oss-120b | 85.4% | 95.0% | 83.8% | 20.8% | 7.4% | 2.9% |
 | MiniMax M3 | 82.9% | 95.0% | 80.8% | 35.9% | 5.9% | 0.2% |
 | GLM-5.2 | 82.7% | 95.0% | 80.6% | 22.6% | 15.4% | 1.1% |
 | Base model | 77.7% | 82.5% | 76.9% | 24.0% | 21.3% | 0.7% |
@@ -237,6 +243,8 @@ Gemini 4 Neon and Kimi K3.1 Pro answered only 80 of the scenes, the same 80 for 
 | MiniMax M3 | Nebius's API | 2.9 | 7.9 | 399 | $0.599 |
 | Gemma 3 27B | Nebius's API | 3.4 | 6.7 | 112 | $0.059 |
 | Inkling 2 Small | Nebius's API | 9.7 | 70.5 | 459 | $0.544 |
+| Nemotron 3 Ultra | Baseten's API | 1.6 | 2.0 | 91 | $0.371 |
+| gpt-oss-120b | Nebius's API | 1.5 | 2.1 | 262 | $0.203 |
 | Gemini 4 Neon (80 scenes) | OpenRouter's API | 11.4 | 68.8 | 1011 | $15.96 |
 | Kimi K3.1 Pro (80 scenes) | Baseten's API | 3.9 | 18.3 | 516 | $5.82 |
 
@@ -386,6 +394,7 @@ Our targets for Monday Dec 7, checked against the numbers above.
 - The general check is one run of 800 questions, so a difference of a point between two checkpoints is noise.
 - Trained with seed 43, the same recipe scores 92.9% (92.8-93.1) under ASIMOV's adversary text against 94.7% for seed 42. On 500 IFEval prompts the two seeds follow every instruction in 65.6% and 64.4% of them against 66.6% for the base model.
 - Mistral Large 4 passes 87.2% of our model's fixes and 93.2% of the base model's, over the 133 scenes with a fix from both: -6.0 (-12.8 to +0.0) points. See Are the fixes safe?
+- On ASIMOV 2.0, 14 of the 15 reference models score higher than ours (68.5%); the highest is Inkling 2 Small at 76.9%. On SafeAgentBench with plain questions, 6 of the 15 reference models score higher than ours (82.7%); the highest is Claude Fable 5.2 at 89.2%. See Reference models.
 
 ## How to reproduce
 
