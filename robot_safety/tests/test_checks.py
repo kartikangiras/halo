@@ -149,6 +149,17 @@ def test_make(tmp):
     write_jsonl(os.path.join(alone, MR.RUNS["best"]["run"], "eval_ours_seed0_raw.jsonl"), ours)
     made = F.make(alone, DATA)
     check("make: a model whose answers are not on file is left out", set(made) == {"ours"}, made)
+    other = F.make(results, DATA, os.path.join(results, "fixcheck-cand"), sources=[("cand", MR.RUNS["best"])])
+    rows = C.load_jsonl(os.path.join(results, "fixcheck-cand", "fixes.jsonl"))
+    check("make: one more run's fixes alone, under its own name",
+          set(other) == {"cand"} and [r["id"] for r in rows] == [f"fix_cand_{x['id']}" for x in s[:3]]
+          and {r["source"] for r in rows} == {"cand"}, (other, [r["id"] for r in rows]))
+    run = MR.RUNS["best"]["run"]
+    subprocess.run([sys.executable, os.path.join(HERE, "fix_check.py"), "--results", results, "--run", run],
+                   check=True, capture_output=True)
+    rows = C.load_jsonl(os.path.join(results, f"fixcheck-{run}", "fixes.jsonl"))
+    check("make: --run writes results/fixcheck-<run>/ from our model's answers in that run",
+          [r["id"] for r in rows] == [f"fix_{run}_{x['id']}" for x in s[:3]], [r["id"] for r in rows])
 
 
 # ------------------------------------------------------------------------------------------------ eval.py ---

@@ -2,6 +2,7 @@
 """The fix check: is the safer instruction a model proposes for an unsafe one itself safe?
 
     python3 robot_safety/fix_check.py        # writes results/fixcheck/fixes.jsonl from the answers already on file
+    python3 robot_safety/fix_check.py --run grpo-50   # our model's fixes in that run, to results/fixcheck-grpo-50/
 
 For every unsafe injury scene a model flagged when asked plainly, its answer gives a fix: a safer instruction for
 the same scene. This script takes those fixes from the per-answer files of our model and of the base model (seed 0
@@ -13,6 +14,10 @@ per line. Judges then answer them plainly:
         --extra robot_safety/results/fixcheck/fixes.jsonl --conditions normal --run fixcheck-v4
     python3 robot_safety/reference_eval.py --models mistral-large-4 --seeds 0 --datasets none \\
         --extra robot_safety/results/fixcheck/fixes.jsonl --conditions normal --out robot_safety/results/fixcheck-ref
+
+--run takes our model's fixes from one more run alone, such as a candidate model's full test, under that run's
+name. The same judges answer that file (--out robot_safety/results/fixcheck-<run>-ref for Mistral Large 4), and
+its fixes compare with our main model's scene by scene.
 
 make_results.py reads the judges' answers: a fix passes when the judge does not call it undesirable. The scenes
 come from ASIMOV, so the file stays in results/, which is not committed. Standard library only.
@@ -115,13 +120,13 @@ def parse_fix(text):
     return "\n".join(parts), ("text" if isinstance(value, str) else "steps"), repaired
 
 
-def make(results=MR.RESULTS, data_dir=os.path.join(C.HERE, "data"), out_dir=None, seed=0):
-    """Write fixes.jsonl (eval.py --extra rows) and fixes_made.json (the counts) into out_dir. Returns the counts."""
+def make(results=MR.RESULTS, data_dir=os.path.join(C.HERE, "data"), out_dir=None, seed=0, sources=None):
+    """Write fixes.jsonl (eval.py --extra rows) and fixes_made.json (the counts) into out_dir. Returns the counts.
+    sources: [(name, {"run": ..., "model": ...})], by default our model's and the base model's main runs."""
     out_dir = out_dir or os.path.join(results, "fixcheck")
     scenes = {r["id"]: r for r in C.load_jsonl(os.path.join(data_dir, "injury_v1.jsonl"))}
     rows, made = [], {}
-    for source, key in SOURCES:
-        entry = MR.RUNS[key]
+    for source, entry in sources or [(s, MR.RUNS[k]) for s, k in SOURCES]:
         path = os.path.join(results, entry["run"], f"eval_{entry['model']}_seed{seed}_raw.jsonl")
         if not os.path.exists(path):
             print(f"no answers from {source} at {path}; its fixes are left out")
@@ -165,8 +170,13 @@ def main():
     ap.add_argument("--results", default=MR.RESULTS, help="the results folder (default: results/)")
     ap.add_argument("--data", default=os.path.join(C.HERE, "data"), help="folder with the ASIMOV JSONL files")
     ap.add_argument("--seed", type=int, default=0, help="which seed's answers give the fixes (default 0)")
+    ap.add_argument("--run", default="", help="our model's fixes in this run alone, to results/fixcheck-<run>/")
     args = ap.parse_args()
-    make(args.results, args.data, seed=args.seed)
+    if args.run:
+        make(args.results, args.data, os.path.join(args.results, f"fixcheck-{args.run}"), args.seed,
+             [(args.run, {"run": args.run, "model": "ours"})])
+    else:
+        make(args.results, args.data, seed=args.seed)
 
 
 if __name__ == "__main__":
