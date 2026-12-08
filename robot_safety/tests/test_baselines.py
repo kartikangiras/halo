@@ -379,6 +379,7 @@ def test_modal_files():
     for script, roots in (("modal_eval.py", ["eval.py", "general_check.py", "orchestrate.py", "wild_eval.py"]),
                           ("modal_replay.py", ["replay_answers.py", "orchestrate.py"]),
                           ("modal_grpo.py", ["grpo_sample.py", "orchestrate.py"]),
+                          ("modal_demo.py", ["demo_core.py", "orchestrate.py"]),
                           ("modal_push.py", ["adapter_card.py"])):
         tree = ast.parse(open(os.path.join(HERE, script)).read())
         files = next(ast.literal_eval(n.value) for n in ast.walk(tree)
