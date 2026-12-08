@@ -288,6 +288,22 @@
    "family": "Alibaba Qwen",
    "open_weights": true,
    "about": "Qwen's newest open model, released Dec 4, 2026; only on OpenRouter"
+  },
+  "claude-fable-5.2": {
+   "name": "Claude Fable 5.2",
+   "provider": "anthropic",
+   "model": "claude-fable-5-2",
+   "license": "proprietary",
+   "role_here": "had no part in the training data",
+   "extra_body": {},
+   "max_tokens": 8192,
+   "concurrency": 8,
+   "default": false,
+   "family": "Anthropic",
+   "open_weights": false,
+   "about": "Anthropic's most capable public model, asked through Anthropic's OpenAI-compatible API",
+   "temperature": false,
+   "price_as": "openrouter:anthropic/claude-fable-5.2"
   }
  }
 }
