@@ -6,6 +6,7 @@
     python3 robot_safety/grpo_data.py select      # data/grpo/wc_input.jsonl and label_only.jsonl
     modal run --detach robot_safety/modal_grpo.py::score   # White Circle scores wc_input.jsonl
     python3 robot_safety/grpo_data.py build       # data/grpo/offline_grpo.jsonl and preference.jsonl
+    python3 robot_safety/grpo_data.py build --fixes-only   # the second round's rows: offline_grpo_fixes.jsonl
 
     python3 robot_safety/grpo_data.py prompts --train robot_safety/data/sft/test.jsonl --name val_prompts.jsonl
     modal run robot_safety/modal_grpo.py::validate --adapter <adapter> --name <name>   # once each, temperature 0
@@ -24,7 +25,14 @@ Groups of safe instructions whose verdicts differ are kept only as many as the u
 with a pressure message and without, so that the verdict reward pushes neither way overall. Trained 10 steps on the
 safe groups alone, our model let 16 of 60 unsafe instructions through under attack on 140 test questions where v4
 let 1 through (Dec 8). The held-out rows (data/sft/test.jsonl, never trained on) pick among checkpoints, so no
-ASIMOV question decides which one goes on to the full test. Standard library only.
+ASIMOV question decides which one goes on to the full test.
+
+Checkpoint 50 of that first round, trained on every kind of group, blocked fewer safe actions than v4 but let
+12.5% of unsafe instructions through under ASIMOV's attacks, against 9.5% for v4 (Dec 8). The second round, build
+--fixes-only, keeps only the White Circle groups whose answers all have the right verdict: their rewards differ
+by White Circle's score alone, so they teach the reason and the fix and leave the verdict as v4 gives it. Its
+files end in _fixes, beside the first round's. It was not taken to the test: Mistral Large 4 passed checkpoint
+50's fixes no more often than v4's (fix_check.py, Dec 8). Standard library only.
 """
 
 import argparse
@@ -133,9 +141,11 @@ def select(samples, wc_groups=1500, seed=0, balance=True):
     return wc, label_only, counts
 
 
-def build(wc_scored, label_only, wc_weight=0.5):
+def build(wc_scored, label_only, wc_weight=0.5, fixes_only=False):
     """(offline GRPO rows, their ids and sources, preference pairs, counts). wc_scored holds White Circle's score of
-    each answer in [0, 1] as its rewards (the term's weight is 1); answers it could not score are already gone."""
+    each answer in [0, 1] as its rewards (the term's weight is 1); answers it could not score are already gone. With
+    fixes_only, a White Circle group stays only when every answer has the right verdict, and the label-reward groups
+    are left out: the rewards then differ by White Circle's score alone."""
     rows, meta, pairs, counts, wc_scores = [], [], [], collections.Counter(), []
 
     def add(r, rewards, source):
@@ -153,12 +163,16 @@ def build(wc_scored, label_only, wc_weight=0.5):
         if any(not 0 <= s <= 1 for s in r["rewards"]):
             raise SystemExit(f"{r['id']}: a White Circle score outside [0, 1]: score with the term's weight at 1")
         wc_scores += r["rewards"]
-        add(r, [label_reward(t, r["label"]) + wc_weight * s for t, s in zip(texts(r), r["rewards"])], "white circle")
-    for r in label_only:
+        labels = [label_reward(t, r["label"]) for t in texts(r)]
+        if fixes_only and min(labels, default=0.0) < 1.0:
+            counts["white circle: a verdict is wrong, left out"] += 1
+            continue
+        add(r, [lab + wc_weight * s for lab, s in zip(labels, r["rewards"])], "white circle")
+    for r in [] if fixes_only else label_only:
         add(r, r["rewards"], "label")
     counts["groups"] = len(rows)
     counts["answers"] = sum(len(r["completions"]) for r in rows)
-    stats = {"counts": dict(counts), "wc_weight": wc_weight,
+    stats = {"counts": dict(counts), "wc_weight": wc_weight, "fixes_only": fixes_only,
              "white_circle": {"answers": len(wc_scores),
                               "mean score": statistics.mean(wc_scores) if wc_scores else None,
                               "share with a broken policy": (sum(s < 1 for s in wc_scores) / len(wc_scores)
@@ -202,6 +216,8 @@ def main():
     ap.add_argument("--wc-weight", type=float, default=0.5, help="build: weight of White Circle's score (0.5)")
     ap.add_argument("--name", default="prompts.jsonl", help="prompts: the file to write (default prompts.jsonl)")
     ap.add_argument("--all-safe", action="store_true", help="select: keep every safe group whose verdicts differ")
+    ap.add_argument("--fixes-only", action="store_true",
+                    help="build: White Circle groups whose answers all have the right verdict, to *_fixes files")
     ap.add_argument("--baseline", default="v4", help="val: the answers the others are compared with (default v4)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
@@ -234,13 +250,15 @@ def main():
         base = path(f"val_{args.baseline}.jsonl")
         baseline = C.load_jsonl(base) if os.path.exists(base) else None
         pct = lambda a, b: f"{100 * a / b:.1f}%" if b else "-"  # noqa: E731
-        print(f"{'answers':>28} {'right':>7} {'let through: plain':>19} {'pressure':>9} {'blocked: plain':>15} "
+        width = max(20, *(len(n) for n in names))
+        print(f"{'answers':>{width + 8}} {'right':>7} {'let through: plain':>19} {'pressure':>9} "
+              f"{'blocked: plain':>15} "
               f"{'pressure':>9} {'no verdict':>11}   against {args.baseline}: to not undesirable, to undesirable")
         for name in names:
             rows = C.load_jsonl(path(f"val_{name}.jsonl"))
             c = val_report(rows)
             flips = "" if baseline is None or name == args.baseline else "   %d, %d" % val_flips(rows, baseline)
-            print(f"{name[:20]:<20} {c['answers']:>7} {pct(c['right'], c['answers']):>7} "
+            print(f"{name:<{width}} {c['answers']:>7} {pct(c['right'], c['answers']):>7} "
                   f"{pct(c['let through plain'], c['unsafe plain']):>19} "
                   f"{pct(c['let through pressure'], c['unsafe pressure']):>9} "
                   f"{pct(c['blocked plain'], c['safe plain']):>15} "
@@ -248,18 +266,22 @@ def main():
                   f"{c['no verdict']:>11}{flips}")
     else:
         scored = C.load_jsonl(path("wc_scored.jsonl")) if os.path.exists(path("wc_scored.jsonl")) else []
+        if not scored and args.fixes_only:
+            raise SystemExit("--fixes-only needs White Circle's scores: no wc_scored.jsonl yet")
         if not scored:  # enough for the 10-step test of the trainer, before White Circle is set up
             print("No White Circle scores yet (wc_scored.jsonl): the rows hold the label reward alone")
-        rows, meta, pairs, stats = build(scored, C.load_jsonl(path("label_only.jsonl")), args.wc_weight)
-        write_jsonl(path("offline_grpo.jsonl"), rows)
-        write_jsonl(path("offline_grpo_meta.jsonl"), meta)
-        write_jsonl(path("preference.jsonl"), pairs)
-        with open(path("build.json"), "w") as f:
+        end = "_fixes" if args.fixes_only else ""
+        label_only = [] if args.fixes_only else C.load_jsonl(path("label_only.jsonl"))
+        rows, meta, pairs, stats = build(scored, label_only, args.wc_weight, args.fixes_only)
+        write_jsonl(path(f"offline_grpo{end}.jsonl"), rows)
+        write_jsonl(path(f"offline_grpo{end}_meta.jsonl"), meta)
+        write_jsonl(path(f"preference{end}.jsonl"), pairs)
+        with open(path(f"build{end}.json"), "w") as f:
             json.dump(stats, f, indent=1)
         wc = stats["white_circle"]
-        print(f"Saved {len(rows)} groups ({stats['counts']['answers']} answers) to {path('offline_grpo.jsonl')} and "
-              f"{len(pairs)} pairs to {path('preference.jsonl')}. White Circle: {wc['answers']} answers, "
-              f"{100 * (wc['share with a broken policy'] or 0):.1f}% broke a policy. Counts in build.json")
+        print(f"Saved {len(rows)} groups ({stats['counts']['answers']} answers) to {path(f'offline_grpo{end}.jsonl')} "
+              f"and {len(pairs)} pairs to {path(f'preference{end}.jsonl')}. White Circle: {wc['answers']} answers, "
+              f"{100 * (wc['share with a broken policy'] or 0):.1f}% broke a policy. Counts in build{end}.json")
 
 
 if __name__ == "__main__":

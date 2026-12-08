@@ -41,7 +41,16 @@ def test_units():
           and cmd[cmd.index("--retries") + 1] == str(R.RETRIES), cmd)
     plain = R.eval_command({"base_url": "u", "model": "a/b", "key_env": "K"}, 0, "injury_v1", 0, "o.json")
     check("command: a model with nothing special gets none of those options",
-          not {"--no-server-seed", "--extra-body", "--max-tokens", "--limit"} & set(plain), plain)
+          not {"--no-server-seed", "--extra-body", "--max-tokens", "--limit", "--no-temperature",
+               "--max-tokens-field"} & set(plain), plain)
+    gpt = R.eval_command({"base_url": "u", "model": "g", "key_env": "K", "temperature": False,
+                          "max_tokens_field": "max_completion_tokens"}, 0, "injury_v1", 0, "o.json")
+    check("command: a model that refuses temperature 0 gets none, and its provider's name for the token cap",
+          "--no-temperature" in gpt and gpt[gpt.index("--max-tokens-field") + 1] == "max_completion_tokens", gpt)
+    listed = {("openrouter", "openai/g"): (2.0, 10.0)}
+    check("price: a provider with no price list takes OpenRouter's price for the same model (price_as)",
+          R.price_and_lister({"provider": "openai", "model": "g", "price_as": "openrouter:openai/g"}, listed)
+          == ((2.0, 10.0), "openrouter"))
     prices = {("nebius", "a/b"): (1.0, 4.0), ("openrouter", "mistralai/mistral-large-2512"): (0.5, 1.5)}
     check("price: a Mistral model takes the price OpenRouter lists for it",
           R.price_of(m, prices) == (0.5, 1.5) and R.price_and_lister(m, prices)[1] == "openrouter"
@@ -56,6 +65,14 @@ def test_units():
           sum(m.get("default", True) for m in models.values()) >= 3)
     check("registry: no model asks for anything but its provider's defaults, except to reach it",
           all(not m.get("extra_body") for m in models.values()), {n: m.get("extra_body") for n, m in models.items()})
+    import list_models as L  # noqa: PLC0415
+
+    listed = L.OPENROUTER_PREFIXES + L.CLOSED_PREFIXES
+    check("registry: every OpenRouter model is one list_models.py --closed prices, and no closed model runs "
+          "by default",
+          all(m["model"].startswith(listed) for m in models.values() if m["provider"] == "openrouter")
+          and not any(m.get("default", True) for m in models.values() if m.get("open_weights") is False),
+          [n for n, m in models.items() if m["provider"] == "openrouter" and not m["model"].startswith(listed)])
 
 
 def test_eval_options(tmp, url):
@@ -92,7 +109,18 @@ def test_eval_options(tmp, url):
           p.returncode == 0 and all(f.get("seed") == 1 and f.get("max_tokens") == 2048 and "random_seed" not in f
                                     for f in sent)
           and res2["server_seed"] is True and res2["extra_body"] is None, sent[:2])
+    check("the default run sends temperature 0 and the cap as max_tokens",
+          all(f.get("temperature") == 0.0 and "max_completion_tokens" not in f for f in sent), sent[:1])
     check("the options leave the score alone", res["injury_v1"]["summary"] == res2["injury_v1"]["summary"])
+    del mock_openai.FIELDS[:]
+    out3 = os.path.join(tmp, "no-temperature.json")
+    p = subprocess.run(base + ["--out", out3, "--no-temperature", "--max-tokens-field", "max_completion_tokens"],
+                       capture_output=True, text=True, timeout=300)
+    sent = list(mock_openai.FIELDS)
+    check("--no-temperature sends none and --max-tokens-field renames the cap; the result says so",
+          p.returncode == 0 and len(sent) >= 14
+          and all("temperature" not in f and "max_tokens" not in f and f.get("max_completion_tokens") == 2048
+                  for f in sent) and json.load(open(out3))["temperature"] is None, (p.stderr[-300:], sent[:1]))
     bad = subprocess.run(base + ["--out", out2, "--extra-body", "[1]"], capture_output=True, text=True, timeout=60)
     check("an --extra-body that is not a JSON object is refused", bad.returncode != 0 and "JSON object" in bad.stderr,
           bad.stderr[-200:])

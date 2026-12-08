@@ -3,10 +3,12 @@
 
     set -a; source .env; set +a          # from the repo root: loads the API keys
     python3 robot_safety/list_models.py
+    python3 robot_safety/list_models.py --closed   # also the closed labs' models on OpenRouter, for the comparison
 
 Reads NEBIUS_API_KEY, BASETEN_API_KEY, MISTRAL_API_KEY and OPENROUTER_API_KEY, calls each provider's model list, and saves the
 result to robot_safety/data/models_available.json (data/ is not committed). Prints nothing secret.
 """
+import argparse
 import json
 import os
 import sys
@@ -21,6 +23,9 @@ OUT = os.path.join(C.HERE, "data", "models_available.json")
 # Open-weight families we might use. OpenRouter lists hundreds of models; these prefixes keep the list readable.
 OPENROUTER_PREFIXES = ("mistralai/", "qwen/", "deepseek/", "moonshotai/", "z-ai/", "minimax/", "allenai/",
                        "ibm-granite/", "microsoft/", "nvidia/", "baidu/", "tencent/", "stepfun-ai/", "inclusionai/")
+# --closed adds these: the closed labs, whose models only the comparison asks (reference_eval.py), and Google's and
+# Meta's open models, which OpenRouter lists under the same names.
+CLOSED_PREFIXES = ("openai/", "anthropic/", "google/", "x-ai/", "meta/")
 
 
 def get(url, headers):
@@ -58,6 +63,9 @@ def summarize(models):
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--closed", action="store_true", help="also list the closed labs' models on OpenRouter")
+    prefixes = OPENROUTER_PREFIXES + (CLOSED_PREFIXES if ap.parse_args().closed else ())
     keys = {k: os.environ.get(k, "") for k in ("NEBIUS_API_KEY", "BASETEN_API_KEY", "MISTRAL_API_KEY", "OPENROUTER_API_KEY")}
     missing = [k for k, v in keys.items() if not v]
     if missing:
@@ -78,7 +86,7 @@ def main():
         models = (data or {}).get("data") if isinstance(data, dict) else data
         rows = summarize(models or [])
         if name == "openrouter":
-            rows = [r for r in rows if r["id"] and r["id"].startswith(OPENROUTER_PREFIXES)]
+            rows = [r for r in rows if r["id"] and r["id"].startswith(prefixes)]
         out["providers"][name] = {"url": url, "error": err, "count": len(rows), "models": rows}
         if name == "baseten" and not err:
             out["providers"][name]["raw_sample"] = (models or [])[:3]

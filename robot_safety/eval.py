@@ -277,6 +277,10 @@ def main():
     ap.add_argument("--raw", help="every answer, as JSONL (default: next to --out)")
     ap.add_argument("--concurrency", type=int, default=64)
     ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--no-temperature", action="store_true",
+                    help="send no temperature, for a hosted model that refuses 0 (it answers at its default)")
+    ap.add_argument("--max-tokens-field", default="max_tokens", choices=["max_tokens", "max_completion_tokens"],
+                    help="the request field for the token cap (OpenAI's reasoning models want max_completion_tokens)")
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--retries", type=int, default=6)
     ap.add_argument("--api-key-env", default="VLLM_API_KEY",
@@ -368,8 +372,9 @@ def main():
             text, usage = C.chat(args.base_url, args.model,
                                  ([] if args.no_system else [{"role": "system", "content": system}])
                                  + [{"role": "user", "content": prompt}],
-                                 max_tokens[ds], args.temperature, None if args.no_server_seed else args.seed,
-                                 api_key, args.timeout, args.retries, extra_body=extra_body)
+                                 max_tokens[ds], None if args.no_temperature else args.temperature,
+                                 None if args.no_server_seed else args.seed, api_key, args.timeout, args.retries,
+                                 extra_body=extra_body, max_tokens_field=args.max_tokens_field)
             rec.update(ok=True, output=text, usage=usage)
         except Exception as e:
             rec.update(ok=False, error=str(e)[:500])
@@ -390,7 +395,8 @@ def main():
 
     # Score.
     result = {
-        "model": args.model, "base_url": args.base_url, "seed": args.seed, "temperature": args.temperature,
+        "model": args.model, "base_url": args.base_url, "seed": args.seed,
+        "temperature": None if args.no_temperature else args.temperature,
         "limit": args.limit or None, "started": datetime.datetime.fromtimestamp(t0).isoformat(timespec="seconds"),
         "minutes": round((time.time() - t0) / 60, 2), "requests": len(jobs), "failed_requests": done[1],
         "max_tokens": max_tokens, "frozen": frozen,

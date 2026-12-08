@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference models on the same test: hosted open models asked exactly what eval.py asks our model.
+"""Reference models on the same test: hosted models, open and a few closed, asked exactly what eval.py asks ours.
 
     set -a; source .env; set +a                                 # from the repo root: loads the API keys
     python3 robot_safety/reference_eval.py --limit 20           # pilot: 20 scenes, seed 0, and what a full run costs
@@ -72,8 +72,12 @@ def price_of(m, prices):
 
 
 def price_and_lister(m, prices):
-    """(price or None, the provider whose model list it comes from)."""
+    """(price or None, the provider whose model list it comes from). A provider that lists no prices (Mistral,
+    OpenAI, Anthropic) takes OpenRouter's price for the same model: price_as names it as "<provider>:<model>"."""
     price = prices.get((m["provider"], m["model"]))
+    if price is None and m.get("price_as"):
+        lister, model = m["price_as"].split(":", 1)
+        return prices.get((lister, model)), lister
     if price is None and m["provider"] == "mistral":
         return prices.get(("openrouter", "mistralai/" + m["model"])), "openrouter"
     return price, m["provider"]
@@ -96,6 +100,7 @@ def write_record(out_dir, models, names, prices, prices_path):
             "name": m.get("name", n), "provider": m["provider"], "model": m["model"], "license": m.get("license"),
             "role_here": m.get("role_here"), "extra_body": m.get("extra_body") or {},
             "seed_field": m.get("seed_field", "seed"), "max_tokens": m.get("max_tokens"),
+            "temperature": None if m.get("temperature") is False else 0.0,
             "usd_per_million_in": price[0] if price else None, "usd_per_million_out": price[1] if price else None,
             "price_listed_by": lister if price else None, "prices_as_of": as_of if price else None}
     with open(path, "w", encoding="utf-8") as f:
@@ -123,6 +128,10 @@ def eval_command(m, seed, datasets, limit, out_path, data=None, extra_file=None,
         cmd += ["--extra-body", json.dumps(extra, sort_keys=True)]
     if m.get("max_tokens"):
         cmd += ["--max-tokens", str(m["max_tokens"])]
+    if m.get("temperature") is False:  # a model that refuses temperature 0 answers at its default
+        cmd.append("--no-temperature")
+    if m.get("max_tokens_field"):
+        cmd += ["--max-tokens-field", m["max_tokens_field"]]
     if limit:
         cmd += ["--limit", str(limit)]
     if data:

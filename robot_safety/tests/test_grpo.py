@@ -106,13 +106,17 @@ def test_balance_and_val(tmp):
     folder = os.path.join(tmp, "val")
     G.write_jsonl(os.path.join(folder, "val_v4.jsonl"), v4)
     G.write_jsonl(os.path.join(folder, "val_checkpoint-50.jsonl"), new)
+    G.write_jsonl(os.path.join(folder, "val_grpo-fixes-checkpoint-34.jsonl"), v4)
     G.write_jsonl(os.path.join(folder, "val_prompts.jsonl"), v4)
     p = subprocess.run([sys.executable, os.path.join(HERE, "grpo_data.py"), "val", "--data", folder],
                        capture_output=True, text=True, timeout=60)
     lines = p.stdout.splitlines()
-    check("val: one line per adapter, the baseline first in name order, the changes against it after the others",
-          p.returncode == 0 and len(lines) == 3 and lines[1].startswith("checkpoint-50") and lines[1].endswith("1, 1")
-          and lines[2].startswith("v4") and "prompts" not in p.stdout, p.stdout + p.stderr)
+    check("val: one line per adapter in name order, the changes against the baseline after the others",
+          p.returncode == 0 and len(lines) == 4 and lines[1].startswith("checkpoint-50") and lines[1].endswith("1, 1")
+          and lines[3].startswith("v4") and "prompts" not in p.stdout, p.stdout + p.stderr)
+    check("val: a long name is shown whole, and the counts stay under their headings",
+          lines[2].startswith("grpo-fixes-checkpoint-34 ") and lines[2].endswith("0, 0")
+          and lines[0].index("answers") + len("answers") == len("grpo-fixes-checkpoint-34") + 8, p.stdout)
 
 
 def test_select_build():
@@ -169,6 +173,26 @@ def test_select_build():
     check("build before White Circle has scored: the groups whose verdicts differ, with the label reward",
           p.returncode == 0 and "No White Circle scores yet" in p.stdout
           and [r["rewards"] for r in made] == [[1.0, 0.0]], p.stdout + p.stderr)
+    rows, meta, _, stats = G.build(scored, label_only, wc_weight=0.5, fixes_only=True)
+    check("build --fixes-only: White Circle groups whose answers all have the right verdict, and nothing else",
+          [m["id"] for m in meta] == ["u-fix"] and [r["rewards"] for r in rows] == [[1.5, 1.125, 1.5]]
+          and stats["counts"]["white circle: a verdict is wrong, left out"] == 1 and stats["fixes_only"] is True
+          and "label: groups" not in stats["counts"], ([m["id"] for m in meta], stats))
+    with tempfile.TemporaryDirectory() as folder:
+        cmd = [sys.executable, os.path.join(HERE, "grpo_data.py"), "build", "--data", folder, "--fixes-only"]
+        G.write_jsonl(os.path.join(folder, "label_only.jsonl"), label_only)
+        before = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        G.write_jsonl(os.path.join(folder, "wc_scored.jsonl"), scored)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        made = C.load_jsonl(os.path.join(folder, "offline_grpo_fixes.jsonl")) if p.returncode == 0 else []
+        files = set(os.listdir(folder))
+    check("build --fixes-only: refused before White Circle has scored anything",
+          before.returncode != 0 and "wc_scored.jsonl" in before.stdout + before.stderr, before.stderr)
+    check("build --fixes-only: files of its own, and the first round's left alone",
+          p.returncode == 0 and [r["rewards"] for r in made] == [[1.5, 1.125, 1.5]]
+          and "offline_grpo.jsonl" not in files
+          and {"offline_grpo_fixes_meta.jsonl", "preference_fixes.jsonl", "build_fixes.json"} <= files,
+          (sorted(files), p.stdout + p.stderr))
     bad = [dict(group("u-x", True, [True, False]), rewards=[1.0, 1.5])]
     check("build: a White Circle score above 1 is refused (the term's weight must be 1)",
           raises(lambda: G.build(bad, [])))
@@ -275,6 +299,9 @@ def test_modal_grpo():
              and any("local_entrypoint" in ast.unparse(d) for d in n.decorator_list)}
     check("modal_grpo: one entrypoint per step",
           entry == {"sample", "policies", "score", "merge", "train", "fold", "validate", "check"}, entry)
+    fn = {n.name: [a.arg for a in n.args.args] for n in tree.body if isinstance(n, ast.FunctionDef)}
+    check("modal_grpo: train takes the rows file and keeps its name on the Volume, so a second round leaves the "
+          "first round's rows in place", "rows" in fn["train"] and "name" in fn["train_job"], fn["train"])
     sft = yaml.safe_load(open(os.path.join(HERE, "configs", "ministral3-14b-robot-safety-replay-lora.yaml")))
     for method, name in lit["CONFIGS"].items():
         cfg = yaml.safe_load(open(os.path.join(HERE, "configs", name)))

@@ -251,12 +251,16 @@ def download(url, timeout=120.0, retries=5, pause=2.0):
 
 
 def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
-         api_key=None, timeout=180.0, retries=6, extra_body=None, full=False):
+         api_key=None, timeout=180.0, retries=6, extra_body=None, full=False, max_tokens_field="max_tokens"):
     """One chat completion from an OpenAI-compatible server. Returns (text, usage), or (message, usage) with full,
     where message is the reply's whole message (its content and any tool_calls) plus its finish_reason.
 
-    extra_body adds provider-specific fields to the request (for example top_p, tools, or a switch for thinking)."""
-    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
+    extra_body adds provider-specific fields to the request (for example top_p, tools, or a switch for thinking).
+    temperature None sends none, for a hosted model that refuses 0; max_tokens_field names the cap for a provider
+    that wants max_completion_tokens."""
+    body = {"model": model, "messages": messages, max_tokens_field: max_tokens}
+    if temperature is not None:
+        body["temperature"] = temperature
     if seed is not None:
         body["seed"] = seed
     if extra_body:

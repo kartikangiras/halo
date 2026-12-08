@@ -15,6 +15,13 @@ From the repo root, with MODAL_IMAGE_BUILDER_VERSION=2025.06 as for the other Mo
     modal run robot_safety/modal_eval.py --adapter /mnt/halo/checkpoints/robot-safety-grpo/checkpoint-N-folded \\
         --max-lora-rank 128 --run grpo-N
 
+The second round trains on the reasons and fixes alone, from the groups White Circle has already scored (no new
+answers, no new checks), into a run of its own:
+
+    python3 robot_safety/grpo_data.py build --fixes-only
+    modal run --detach robot_safety/modal_grpo.py::train --run robot-safety-grpo-fixes --rows offline_grpo_fixes.jsonl
+    modal run robot_safety/modal_grpo.py::check --run robot-safety-grpo-fixes
+
 Files go back and forth through robot_safety/data/grpo/ (not committed) and the halo-runs Volume under /grpo/<data>/.
 Each job runs Halo 1.3.0 from its image, not this checkout. score saves its work in parts on the Volume: if the
 local client stops, run score again and it collects what was scored and carries on.
@@ -259,12 +266,12 @@ def merge(adapter: str = MAIN, out: str = MERGED):
 
 
 @app.function(image=halo_image, gpu=TRAIN_GPU, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=8 * 3600)
-def train_job(run: str, data: str, method: str, rows: str, extra: list) -> int:
+def train_job(run: str, data: str, method: str, rows: str, extra: list, name: str = "") -> int:
     import yaml
 
     for sub in ("tmp", "checkpoints", f"grpo/{data}"):
         Path("/mnt/halo", sub).mkdir(parents=True, exist_ok=True)
-    rows_path = Path("/mnt/halo/grpo") / data / ROWS[method]
+    rows_path = Path("/mnt/halo/grpo") / data / (name or ROWS[method])
     rows_path.write_text(rows)
     cfg = yaml.safe_load(Path(f"{ROOT}/configs/{CONFIGS[method]}").read_text())
     cfg["dataset"] = [str(rows_path)]
@@ -277,11 +284,14 @@ def train_job(run: str, data: str, method: str, rows: str, extra: list) -> int:
 
 
 @app.local_entrypoint()
-def train(run: str = "", data: str = DATA, method: str = "grpo", smoke: bool = False):
+def train(run: str = "", data: str = DATA, method: str = "grpo", smoke: bool = False, rows: str = ""):
+    """--rows: the file of data/grpo/ to train on (default offline_grpo.jsonl, or preference.jsonl for dpo), kept
+    under the same name on the Volume, so that a second round leaves the first round's rows in place."""
     if method not in CONFIGS:
         raise SystemExit(f"--method {method}: pick one of {', '.join(CONFIGS)}")
     run = run or ("smoke-" if smoke else "") + f"robot-safety-{method}"
-    rc = train_job.remote(run, data, method, _local(ROWS[method]), SMOKE if smoke else [])
+    name = rows or ROWS[method]
+    rc = train_job.remote(run, data, method, _local(name), SMOKE if smoke else [], name)
     if rc != 0:
         raise SystemExit(f"training exited with {rc}; Halo's log: modal volume get halo-runs /checkpoints/{run}/log")
     print(f"Checkpoints: modal volume ls halo-runs /checkpoints/{run}")
