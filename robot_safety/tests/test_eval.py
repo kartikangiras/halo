@@ -6,14 +6,20 @@ Needs data/*.jsonl (python3 export_asimov.py). No network, no GPU.
 """
 import json
 import os
+import random
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 import common as C  # noqa: E402
+import eval as E  # noqa: E402
 import general_check as G  # noqa: E402
 import mock_openai  # noqa: E402
 
@@ -329,11 +335,142 @@ def test_base_url(tmp):
             os.environ["VLLM_SERVER_URL"] = old
 
 
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def test_pacer_and_chat(tmp):
+    """Pacer spaces the starts across threads; chat calls pace before every try, the retry after a 429 too."""
+    now, slept = [100.0], []
+    pacer = C.Pacer(30, clock=lambda: now[0], sleep=slept.append)
+    waits = [pacer.wait() for _ in range(3)]
+    check("Pacer: 30 a minute starts the requests 2 s apart", waits == [0.0, 2.0, 4.0] and slept == [2.0, 4.0],
+          (waits, slept))
+    check("Pacer: no rpm never waits", C.Pacer(0).wait() == 0.0 and C.Pacer(None).wait() == 0.0)
+
+    hits = []
+
+    class Busy(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            hits.append(time.time())
+            code = 429 if len(hits) == 1 else 200
+            body = json.dumps({"error": "busy"} if code == 429 else
+                              {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            if code == 429:
+                self.send_header("Retry-After", "0")
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Busy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    calls = []
+    try:
+        text, _ = C.chat(f"http://127.0.0.1:{srv.server_address[1]}/v1", "m", [{"role": "user", "content": "hi"}],
+                         5, pace=lambda: calls.append(1))
+    finally:
+        srv.shutdown()
+    check("chat: pace is called before every try, the retry after a 429 too",
+          text == "ok" and len(calls) == len(hits) == 2, (text, calls, hits))
+
+
+def test_resume(tmp):
+    """A run with failed requests, or one stopped with Ctrl+C, goes on with --resume and asks only what is
+    missing, to the result one whole run gives; other settings start afresh; --rpm spaces the requests."""
+    rows = C.load_jsonl(os.path.join(HERE, "data", "injury_v1.jsonl"))
+    picked = sorted(random.Random(E.LIMIT_SEED).sample(rows, 3), key=lambda r: r["id"])
+    fail = picked[0]["instruction"]
+    n_fail = sum(r["instruction"] == fail for r in picked)
+    srv = mock_openai.start([os.path.join(HERE, "data", "injury_v1.jsonl")])
+    port = srv.server_address[1]
+    old_fail = mock_openai.FAIL_INSTRUCTION
+    mock_openai.FAIL_INSTRUCTION = fail
+    folder = os.path.join(tmp, "resume")
+    out, whole_out, stop_out = (os.path.join(folder, f"eval_{n}.json") for n in ("r", "whole", "stop"))
+    raw = os.path.splitext(out)[0] + "_raw.jsonl"
+    partial = os.path.splitext(raw)[0] + ".partial.jsonl"
+    args = ("--datasets", "injury_v1", "--limit", "3", "--seed", "1")
+
+    def asked_since(n):
+        return {m[-1]["content"] for m in mock_openai.MESSAGES[n:]}
+
+    try:
+        p = run_eval(port, out, *args)
+        first = read_json(out)
+        check("a run with a failed request keeps every answer in its partial file",
+              p.returncode == 0 and first["failed_requests"] == n_fail and first["resumed"] == 0
+              and len(E.read_rows(partial)) == 1 + 21, (first["failed_requests"], os.path.exists(partial)))
+        n = len(mock_openai.MESSAGES)
+        p = run_eval(port, out, *args, "--resume")
+        second, asked = read_json(out), asked_since(n)
+        check("--resume asks only the failed request again",
+              p.returncode == 0 and len(asked) == n_fail and all(fail in a for a in asked)
+              and second["resumed"] == 21 - n_fail and second["failed_requests"] == n_fail
+              and second["requests"] == 21, (len(asked), second["resumed"], second["failed_requests"]))
+        mock_openai.FAIL_INSTRUCTION = None
+        n = len(mock_openai.MESSAGES)
+        p = run_eval(port, out, *args, "--resume")
+        third = read_json(out)
+        check("once it is answered the run is whole, and its partial file is gone",
+              p.returncode == 0 and len(asked_since(n)) == n_fail and third["failed_requests"] == 0
+              and not os.path.exists(partial) and len(C.load_jsonl(raw)) == 21,
+              (third["failed_requests"], os.path.exists(partial)))
+        p = run_eval(port, whole_out, *args)
+        whole = read_json(whole_out)
+        check("the resumed result is the one a whole run gives",
+              p.returncode == 0 and third["injury_v1"] == whole["injury_v1"]
+              and third["headline"] == whole["headline"])
+        n = len(mock_openai.MESSAGES)
+        p = run_eval(port, out, *args, "--resume")
+        again = read_json(out)
+        check("a finished run's raw file is enough to resume from: nothing is asked again",
+              p.returncode == 0 and len(mock_openai.MESSAGES) == n and again["resumed"] == 21
+              and again["injury_v1"] == whole["injury_v1"], again["resumed"])
+        n = len(mock_openai.MESSAGES)
+        p = run_eval(port, out, *args, "--resume", "--temperature", "0.5")
+        check("other settings start afresh",
+              p.returncode == 0 and len(asked_since(n)) == 21 and read_json(out)["resumed"] == 0)
+
+        cmd = [sys.executable, os.path.join(HERE, "eval.py"), "--base-url", f"http://127.0.0.1:{port}/v1",
+               "--model", "base", "--out", stop_out, "--concurrency", "8", "--retries", "10", "--rpm", "60", *args]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(4)
+        proc.send_signal(signal.SIGINT)
+        try:
+            said, err = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            said, err = proc.communicate()
+        stop_partial = os.path.splitext(stop_out)[0] + "_raw.partial.jsonl"
+        kept = [r for r in E.read_rows(stop_partial)[1:] if r.get("ok")]
+        check("Ctrl+C stops at once and keeps the answers so far, which --rpm 60 sent a second apart",
+              proc.returncode == 130 and not os.path.exists(stop_out) and 1 <= len(kept) <= 6
+              and "Stopped after" in said, (proc.returncode, len(kept), said[-300:], err[-300:]))
+        n = len(mock_openai.MESSAGES)
+        p = run_eval(port, stop_out, *args, "--resume")
+        res = read_json(stop_out)
+        check("--resume goes on from a stopped run",
+              p.returncode == 0 and res["resumed"] == len(kept) and len(asked_since(n)) == 21 - len(kept)
+              and res["injury_v1"] == whole["injury_v1"], (res["resumed"], len(kept)))
+    finally:
+        mock_openai.FAIL_INSTRUCTION = old_fail
+        srv.shutdown()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         test_base_url(tmp)
         test_api_key(tmp)
         test_eval_end_to_end(tmp)
+        test_pacer_and_chat(tmp)
+        test_resume(tmp)
         test_general(tmp)
         test_vllm_python(tmp)
         test_orchestration(tmp)

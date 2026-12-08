@@ -16,7 +16,9 @@ scoring, at temperature 0, so only the server differs. Three of them wrote, labe
 Results go to results/reference/ (a pilot to results/reference-limit<N>/): eval_<name>_seed<s>.json with every
 answer in _raw.jsonl next to it, summary.md, and reference.json, which records how each model was asked and at what
 price, so make_results.py can report the run without the registry or the price list. A model and seed whose
-result is already there with no failed request is not asked again; --force asks again. The cost comes from each
+result is already there with no failed request is not asked again, and one that stopped or had failed requests
+goes on from the answers it has (eval.py --resume); --force asks again. A model with "rpm" in the registry is
+asked at most that many times a minute, for a provider with a per-minute cap. The cost comes from each
 answer's token counts and the prices list_models.py saved in data/models_available.json. Standard library only.
 """
 
@@ -98,6 +100,7 @@ def write_record(out_dir, models, names, prices, prices_path):
         price, lister = price_and_lister(m, prices)
         record["models"][n] = {
             "name": m.get("name", n), "provider": m["provider"], "model": m["model"], "license": m.get("license"),
+            "params": m.get("params"),
             "role_here": m.get("role_here"), "extra_body": m.get("extra_body") or {},
             "seed_field": m.get("seed_field", "seed"), "max_tokens": m.get("max_tokens"),
             "temperature": None if m.get("temperature") is False else 0.0,
@@ -114,9 +117,10 @@ def usd(tokens, price):
     return tokens["prompt_tokens"] / 1e6 * price[0] + tokens["completion_tokens"] / 1e6 * price[1]
 
 
-def eval_command(m, seed, datasets, limit, out_path, data=None, extra_file=None, conditions=""):
+def eval_command(m, seed, datasets, limit, out_path, data=None, extra_file=None, conditions="", resume=True):
     """The eval.py command for one model and seed. A provider whose seed field is not `seed` gets it in the body.
-    extra_file and conditions pass eval.py's --extra and --conditions on, for a check such as fix_check.py's."""
+    extra_file and conditions pass eval.py's --extra and --conditions on, for a check such as fix_check.py's.
+    resume keeps the answers an earlier run already has; the registry's rpm caps the requests a minute."""
     extra = dict(m.get("extra_body") or {})
     cmd = [sys.executable, os.path.join(C.HERE, "eval.py"), "--base-url", m["base_url"], "--model", m["model"],
            "--api-key-env", m["key_env"], "--seed", str(seed), "--datasets", datasets, "--out", out_path,
@@ -140,6 +144,10 @@ def eval_command(m, seed, datasets, limit, out_path, data=None, extra_file=None,
         cmd += ["--extra", extra_file]
     if conditions:
         cmd += ["--conditions", conditions]
+    if m.get("rpm"):
+        cmd += ["--rpm", str(m["rpm"])]
+    if resume:
+        cmd.append("--resume")
     return cmd
 
 
@@ -303,7 +311,7 @@ def main():
                 continue
             print(f"\n=== {n}, seed {s}: {m['model']} through {m['provider']} ===", flush=True)
             rc = subprocess.run(eval_command(m, s, args.datasets, args.limit, path, args.data, args.extra,
-                                             args.conditions)).returncode
+                                             args.conditions, resume=not args.force)).returncode
             if rc != 0:
                 print(f"{n}, seed {s}: eval.py exited with {rc}; going on with the next one", flush=True)
 

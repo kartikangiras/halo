@@ -7,6 +7,7 @@ the fields of each request, so the tests can see what a provider would have been
 """
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 import common as C  # noqa: E402
+import eval as E  # noqa: E402
 import mock_openai  # noqa: E402
 import reference_eval as R  # noqa: E402
 
@@ -47,6 +49,10 @@ def test_units():
                           "max_tokens_field": "max_completion_tokens"}, 0, "injury_v1", 0, "o.json")
     check("command: a model that refuses temperature 0 gets none, and its provider's name for the token cap",
           "--no-temperature" in gpt and gpt[gpt.index("--max-tokens-field") + 1] == "max_completion_tokens", gpt)
+    capped = R.eval_command(dict(m, rpm=14), 0, "injury_v1", 0, "o.json")
+    check("command: an earlier run's answers are kept unless --force, and a model with an rpm is asked under it",
+          "--resume" in cmd and "--rpm" not in cmd and capped[capped.index("--rpm") + 1] == "14"
+          and "--resume" not in R.eval_command(m, 0, "injury_v1", 0, "o.json", resume=False), capped)
     listed = {("openrouter", "openai/g"): (2.0, 10.0)}
     check("price: a provider with no price list takes OpenRouter's price for the same model (price_as)",
           R.price_and_lister({"provider": "openai", "model": "g", "price_as": "openrouter:openai/g"}, listed)
@@ -61,6 +67,11 @@ def test_units():
     check("registry: every model names a provider that gen_config.json has, with a key name",
           len(models) >= 3 and all(m.get("base_url", "").startswith("https://") and m.get("key_env")
                                    for m in models.values()), list(models))
+    capped = [m for m in models.values() if m["provider"] == "baseten"
+              and m["model"] in ("moonshotai/Kimi-K3.1-Pro", "openai/gpt-oss-120b")]
+    check("registry: Kimi K3.1 Pro and gpt-oss-120b, which Baseten caps at 15 a minute, are asked under it there",
+          capped and all(0 < m.get("rpm", 0) <= 15 for m in capped)
+          and all(m.get("rpm", 1) > 0 for m in models.values()), {n: m.get("rpm") for n, m in models.items()})
     check("registry: at least three models are in the default run",
           sum(m.get("default", True) for m in models.values()) >= 3)
     check("registry: no model asks for anything but its provider's defaults, except to reach it",
@@ -136,7 +147,9 @@ def test_runner(tmp, url):
             "alpha": {"provider": "fake", "model": "org/alpha", "extra_body": {}, "max_tokens": 77, "concurrency": 4},
             "beta": {"provider": "fake", "model": "org/beta", "seed_field": "random_seed", "concurrency": 4},
             "gamma": {"provider": "nokey", "model": "org/gamma"},
-            "delta": {"provider": "fake", "model": "org/delta", "default": False}}}, f)
+            "delta": {"provider": "fake", "model": "org/delta", "default": False},
+            "epsilon": {"provider": "fake", "model": "org/epsilon", "default": False, "concurrency": 4, "rpm": 600}}},
+                  f)
     with open(config, "w") as f:
         json.dump({"providers": {"fake": {"base_url": url, "key_env": "REF_TEST_KEY"},
                                  "nokey": {"base_url": url, "key_env": "REF_TEST_KEY_MISSING"}}}, f)
@@ -206,6 +219,27 @@ def test_runner(tmp, url):
     check("record: a later run adds its model and keeps the earlier ones", set(record) == {"alpha", "beta", "delta"})
     p = subprocess.run(cmd + ["--models", "omega"], capture_output=True, text=True, timeout=60, env=env)
     check("runner: an unknown model name is refused", p.returncode != 0 and "omega" in p.stderr, p.stderr[-200:])
+
+    rows = C.load_jsonl(os.path.join(DATA, "injury_v1.jsonl"))
+    picked = sorted(random.Random(E.LIMIT_SEED).sample(rows, 2), key=lambda r: r["id"])
+    old_fail, mock_openai.FAIL_INSTRUCTION = mock_openai.FAIL_INSTRUCTION, picked[0]["instruction"]
+    path = os.path.join(out, "eval_epsilon_seed0.json")
+    try:
+        p = subprocess.run(cmd + ["--models", "epsilon"], capture_output=True, text=True, timeout=600, env=env)
+        with open(path) as f:
+            first = json.load(f)
+        mock_openai.FAIL_INSTRUCTION = None
+        del mock_openai.FIELDS[:]
+        p2 = subprocess.run(cmd + ["--models", "epsilon"], capture_output=True, text=True, timeout=600, env=env)
+        with open(path) as f:
+            second = json.load(f)
+    finally:
+        mock_openai.FAIL_INSTRUCTION = old_fail
+    check("runner: a run with failed requests is asked again for those only, at the registry's rpm",
+          p.returncode == 0 and p2.returncode == 0 and first["failed_requests"] >= 1 and first["rpm"] == 600
+          and second["failed_requests"] == 0 and second["resumed"] == 14 - first["failed_requests"]
+          and 1 <= len(mock_openai.FIELDS) <= 2 * first["failed_requests"],
+          (first["failed_requests"], second["failed_requests"], second.get("resumed"), len(mock_openai.FIELDS)))
 
 
 if __name__ == "__main__":

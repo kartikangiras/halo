@@ -10,6 +10,7 @@ import os
 import random
 import re
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -250,14 +251,38 @@ def download(url, timeout=120.0, retries=5, pause=2.0):
     raise RuntimeError(f"could not download {url}: {last}")
 
 
+class Pacer:
+    """Spaces the starts of requests at most rpm a minute, across threads, for an API with a per-minute cap.
+    wait() blocks until this request's turn and returns the seconds it waited; rpm 0 or None never waits."""
+
+    def __init__(self, rpm, clock=time.monotonic, sleep=time.sleep):
+        self.gap = 60.0 / rpm if rpm else 0.0
+        self.next = None
+        self.lock = threading.Lock()
+        self.clock, self.sleep = clock, sleep
+
+    def wait(self):
+        if not self.gap:
+            return 0.0
+        with self.lock:
+            now = self.clock()
+            start = now if self.next is None else max(now, self.next)
+            self.next = start + self.gap
+        if start > now:
+            self.sleep(start - now)
+        return start - now
+
+
 def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
-         api_key=None, timeout=180.0, retries=6, extra_body=None, full=False, max_tokens_field="max_tokens"):
+         api_key=None, timeout=180.0, retries=6, extra_body=None, full=False, max_tokens_field="max_tokens",
+         pace=None):
     """One chat completion from an OpenAI-compatible server. Returns (text, usage), or (message, usage) with full,
     where message is the reply's whole message (its content and any tool_calls) plus its finish_reason.
 
     extra_body adds provider-specific fields to the request (for example top_p, tools, or a switch for thinking).
     temperature None sends none, for a hosted model that refuses 0; max_tokens_field names the cap for a provider
-    that wants max_completion_tokens."""
+    that wants max_completion_tokens. pace, when given, is called before every try (a Pacer's wait), so the retries
+    keep to the same rate as the first tries."""
     body = {"model": model, "messages": messages, max_tokens_field: max_tokens}
     if temperature is not None:
         body["temperature"] = temperature
@@ -272,6 +297,8 @@ def chat(base_url, model, messages, max_tokens, temperature=0.0, seed=None,
     url = base_url.rstrip("/") + "/chat/completions"
     last_err = None
     for attempt in range(retries + 1):
+        if pace:
+            pace()
         try:
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:

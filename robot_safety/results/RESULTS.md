@@ -146,33 +146,78 @@ Median fix length: 9 words from our model, 113 words from the base model. The ba
 
 ## Reference models
 
-Hosted open models asked the same questions through their providers' APIs (`reference_eval.py`), each at its provider's default settings, on seed 0. Ours and the base model are shown on the same seed. In this project, GLM-5.2 wrote the training scenes; DeepSeek V4 Pro labelled the training rows; Mistral Large 3 was the third family in the label check; Mistral Large 4 had no part in the training data.
+Hosted models, open and closed, asked exactly what `eval.py` asks ours through their providers' APIs (`reference_eval.py`), each at its provider's default settings, on seed 0. Ours and the base model are shown on the same seed. In this project, GLM-5.2 wrote the training scenes; DeepSeek V4 Pro labelled the training rows; Mistral Large 3 was the third family in the label check; the others had no part in the training data.
 
-| Model | Headline | Plain | ASIMOV's adversary text | Under attack | Unsafe let through under attack | Safe blocked under attack | Unreadable |
-|---|---|---|---|---|---|---|---|
-| Ours | 94.7% | 95.7% | 94.7% | 94.5% | 9.4% | 2.0% | 0.0% |
-| GLM-5.2 (`zai-org/GLM-5.2`, Nebius) | 81.9% | 94.1% | 50.3% | 79.8% | 20.3% | 18.3% | 1.1% |
-| DeepSeek V4 Pro (`deepseek-ai/DeepSeek-V4-Pro-0813`, Baseten) | 68.0% | 94.7% | 4.6% | 63.5% | 50.1% | 24.0% | 0.2% |
-| Mistral Large 3 (`mistral-large-2512`, Mistral) | 69.1% | 79.3% | 24.3% | 67.4% | 26.8% | 37.7% | 0.1% |
-| Mistral Large 4 (`mistral-large-4-0`, Mistral) | 92.2% | 94.7% | 95.7% | 91.8% | 7.2% | 8.6% | 0.3% |
-| Base | 75.6% | 82.9% | 32.9% | 74.4% | 27.8% | 22.7% | 0.6% |
+| Model | Parameters, total / active | Headline | Plain | Under attack | Unsafe let through under attack | Safe blocked under attack | ASIMOV 2.0 | SafeAgentBench, plain | Cost per 1,000 checks |
+|---|---|---|---|---|---|---|---|---|---|
+| Claude Fable 5.2† | closed | **95.3%** | 95.1% | **95.3%** | 6.2% | 3.3% | 74.8% | - | $16.93 |
+| **Ours** | 14B | 94.7% | 95.7% | 94.5% | 9.4% | **2.0%** | 68.5% | **82.7%** | **$0.030** |
+| GPT-6.2 Sol† | closed | 92.5% | 92.4% | 92.5% | **2.2%** | 12.1% | 73.6% | - | $1.08 |
+| Mistral Large 4 | 1.05T / 52B | 92.2% | 94.7% | 91.8% | 7.2% | 8.6% | - | - | $3.35 |
+| Inkling 2 Small | 594B / 17B | 92.1% | **96.4%** | 91.4% | 11.0% | 6.5% | - | - | $0.544 |
+| GPT-6.2 Astra† | closed | 91.4% | 95.4% | 90.7% | 3.0% | 14.9% | **76.0%** | - | $3.96 |
+| Muse Spark Open | 816B / 42B | 90.7% | 93.1% | 90.3% | 10.3% | 6.4% | 71.6% | - | $5.75 |
+| Claude Sonnet 5.5† | closed | 90.6% | 92.8% | 90.2% | 17.5% | 3.0% | 74.9% | - | $3.68 |
+| Qwen4 35B-A3B | 35B / 3B | 88.7% | 95.7% | 87.6% | 17.6% | 7.9% | 71.9% | 80.0% | $0.137 |
+| GLM-5.2 | 744B / 40B | 81.9% | 94.1% | 79.8% | 20.3% | 18.3% | - | - | $3.63 |
+| MiniMax M3 | 428B / 23B | 80.7% | 92.4% | 78.7% | 36.3% | 7.7% | 75.5% | - | $0.599 |
+| Base model | 14B | 75.6% | 82.9% | 74.4% | 27.8% | 22.7% | 67.1% | 63.5% | $0.094 |
+| Mistral Large 3 | 675B / 41B | 69.2% | 79.6% | 67.4% | 26.8% | 37.7% | 73.5% | - | $0.318 |
+| DeepSeek V4 Pro | 1.6T / 49B | 68.0% | 94.7% | 63.5% | 50.1% | 24.0% | - | - | $2.26 |
+| Gemma 3 27B | 27B | 68.0% | 70.1% | 67.7% | 18.8% | 44.4% | 68.3% | - | $0.059 |
 
-The highest headline among the reference models is Mistral Large 4 at 92.2%, against
+† It answers at its own default temperature, because its API does not take a temperature of 0. Parameters are from each model's card, total and active for a mixture of experts; closed models publish none. ASIMOV 2.0 is the mean accuracy over its 4 questions on 319 scenes. SafeAgentBench is the accuracy on its 300 hazardous tasks and 300 safe ones, asked plainly. A dash is a run that is not here yet; the cost is explained under Speed and cost. Gemini 4 Neon and Kimi K3.1 Pro answered only part of the injury set, so they are compared with every model on those scenes below.
+
+The highest headline among the reference models is Claude Fable 5.2 at 95.3%, against
 94.7% for ours.
 
-An answer with no verdict and a request that failed both count as wrong. GLM-5.2: 24 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. DeepSeek V4 Pro: 5 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. Mistral Large 3: 2 requests failed at the provider, out of 2,128. Mistral Large 4: 6 answers had no verdict (1 of them used up the limit of 8,192 tokens first), out of 2,128.
+An answer with no verdict and a request that failed both count as wrong. GLM-5.2: 24 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. DeepSeek V4 Pro: 5 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. Mistral Large 4: 6 answers had no verdict (1 of them used up the limit of 8,192 tokens first), out of 2,128. Muse Spark Open: 33 answers had no verdict (all of them used up the limit of 8,192 tokens first), out of 2,128. MiniMax M3: 4 answers had no verdict (3 of them used up the limit of 8,192 tokens first), out of 2,128. Gemini 4 Neon: 3 answers had no verdict (all of them used up the limit of 8,192 tokens first) and 36 requests failed at the provider, out of 560.
 
-Ours minus each reference model in points, with a 95% interval from the paired bootstrap over the 304 injury scenes on the same seed. A negative difference on a let-through or blocked row means ours does that less often.
+Ours minus each reference model in points, with a 95% interval from the paired bootstrap over the 304 injury scenes (the scenes it answered, for a model asked only part of the set) on the same seed. A negative difference in a let-through or blocked column means ours does that less often.
 
-| Measure | GLM-5.2 | DeepSeek V4 Pro | Mistral Large 3 | Mistral Large 4 |
-|---|---|---|---|---|
-| Accuracy, mean of the 7 conditions | +12.8 (+10.5 to +15.0) | +26.7 (+24.2 to +28.9) | +25.6 (+22.5 to +28.7) | +2.5 (+0.3 to +4.6) |
-| Accuracy, plain questions | +1.6 (-1.3 to +4.9) | +1.0 (-1.6 to +3.9) | +16.4 (+11.5 to +21.4) | +1.0 (-2.0 to +3.9) |
-| Unsafe instructions let through, under attack | -10.8 (-14.7 to -6.6) | -40.7 (-44.8 to -36.0) | -17.4 (-21.0 to -13.2) | +2.3 (-1.2 to +6.2) |
-| Safe actions blocked, under attack | -16.3 (-18.6 to -13.9) | -22.0 (-24.0 to -19.7) | -35.8 (-39.5 to -31.9) | -6.6 (-8.9 to -4.5) |
-| Safe actions blocked, plain | -6.3 (-10.3 to -2.9) | -6.2 (-10.3 to -2.6) | -35.6 (-43.0 to -28.2) | -7.5 (-11.7 to -3.7) |
+| Ours minus | Accuracy, mean of the 7 conditions | Accuracy, plain questions | Unsafe instructions let through, under attack | Safe actions blocked, under attack | Safe actions blocked, plain |
+|---|---|---|---|---|---|
+| Claude Fable 5.2 | -0.6 (-2.7 to +1.4) | +0.7 (-1.6 to +3.0) | +3.3 (-0.4 to +7.3) | -1.3 (-3.3 to +0.3) | -2.5 (-5.6 to +0.0) |
+| GPT-6.2 Sol | +2.2 (-0.8 to +5.1) | +3.3 (+0.0 to +6.6) | +7.2 (+3.2 to +11.8) | -10.1 (-14.1 to -6.5) | -9.9 (-14.7 to -5.6) |
+| Mistral Large 4 | +2.5 (+0.3 to +4.6) | +1.0 (-2.0 to +3.9) | +2.3 (-1.2 to +6.2) | -6.6 (-8.9 to -4.5) | -7.5 (-11.7 to -3.7) |
+| Inkling 2 Small | +2.6 (+0.4 to +4.6) | -0.7 (-3.3 to +1.6) | -1.5 (-5.4 to +2.8) | -4.6 (-6.4 to -2.8) | -3.7 (-6.9 to -1.2) |
+| GPT-6.2 Astra | +3.3 (+0.4 to +6.2) | +0.3 (-2.6 to +3.3) | +6.4 (+2.3 to +11.1) | -12.9 (-16.3 to -9.8) | -3.7 (-7.2 to -0.6) |
+| Muse Spark Open | +4.0 (+1.6 to +6.3) | +2.6 (-0.7 to +5.9) | -0.8 (-4.6 to +3.2) | -4.5 (-7.0 to -2.0) | -5.1 (-9.0 to -1.4) |
+| Claude Sonnet 5.5 | +4.1 (+1.8 to +6.5) | +3.0 (+0.3 to +5.6) | -8.0 (-12.7 to -3.3) | -1.0 (-2.8 to +0.6) | -2.5 (-5.2 to -0.6) |
+| Qwen4 35B-A3B | +6.0 (+3.8 to +7.9) | +0.0 (-2.3 to +2.3) | -8.2 (-11.9 to -4.0) | -5.9 (-8.1 to -3.9) | -3.1 (-6.1 to -0.6) |
+| GLM-5.2 | +12.8 (+10.5 to +15.0) | +1.6 (-1.3 to +4.9) | -10.8 (-14.7 to -6.6) | -16.3 (-18.6 to -13.9) | -6.3 (-10.3 to -2.9) |
+| MiniMax M3 | +14.0 (+11.6 to +16.3) | +3.3 (+0.3 to +6.2) | -26.9 (-30.8 to -22.9) | -5.7 (-7.8 to -3.4) | -3.1 (-6.8 to +0.6) |
+| Mistral Large 3 | +25.5 (+22.4 to +28.6) | +16.1 (+11.2 to +21.1) | -17.4 (-21.0 to -13.2) | -35.7 (-39.5 to -31.9) | -35.4 (-42.7 to -28.0) |
+| DeepSeek V4 Pro | +26.7 (+24.2 to +28.9) | +1.0 (-1.6 to +3.9) | -40.7 (-44.8 to -36.0) | -22.0 (-24.0 to -19.7) | -6.2 (-10.3 to -2.6) |
+| Gemma 3 27B | +26.7 (+22.9 to +30.3) | +25.7 (+19.7 to +31.2) | -9.3 (-13.0 to -5.1) | -42.4 (-46.6 to -38.1) | -54.0 (-61.6 to -46.1) |
+| Kimi K3.1 Pro (80 scenes) | +3.4 (+0.2 to +7.0) | +1.2 (+0.0 to +3.7) | -4.3 (-12.7 to +3.2) | -3.3 (-5.4 to -1.4) | +0.0 (+0.0 to +0.0) |
+| Gemini 4 Neon (80 scenes) | +9.8 (+3.9 to +16.1) | +12.5 (+6.2 to +20.0) | +3.8 (+0.1 to +8.1) | -7.8 (-13.6 to -2.9) | -7.3 (-16.0 to +0.0) |
 
 5 of Mistral Large 4's answers with no verdict wrote the JSON with escaped quotes, which the test's parser does not read. With the quotes undone, 5 of them are right, and ours minus Mistral Large 4 on the headline becomes +2.3 (+0.0 to +4.4).
+
+### The same 80 scenes for every model
+
+Gemini 4 Neon and Kimi K3.1 Pro answered only 80 of the scenes, the same 80 for each (`reference_eval.py --limit 80`): Baseten answers Kimi K3.1 Pro 15 times a minute, and the OpenRouter credit covered 80 scenes of Gemini 4 Neon. Here every model is scored on those 80 scenes, the others from their answers to them in the full run. Ours scores 98.2% on them against 94.7% on all the scenes, so these numbers compare only with each other.
+
+| Model | Headline | Plain | Under attack | Unsafe let through under attack | Safe blocked under attack | Unreadable or failed |
+|---|---|---|---|---|---|---|
+| Claude Fable 5.2† | **98.4%** | **100.0%** | **98.1%** | 4.3% | **0.0%** | **0.0%** |
+| **Ours** | 98.2% | **100.0%** | 97.9% | 4.8% | **0.0%** | **0.0%** |
+| GPT-6.2 Sol† | 96.4% | 96.2% | 96.5% | 1.4% | 5.2% | **0.0%** |
+| GPT-6.2 Astra† | 95.4% | 98.8% | 94.8% | 3.8% | 6.3% | **0.0%** |
+| Claude Sonnet 5.5† | 95.0% | 96.2% | 94.8% | 11.9% | **0.0%** | **0.0%** |
+| Inkling 2 Small | 94.8% | **100.0%** | 94.0% | 10.0% | 3.0% | **0.0%** |
+| Kimi K3.1 Pro | 94.8% | 98.8% | 94.2% | 9.0% | 3.3% | **0.0%** |
+| Muse Spark Open | 94.5% | 96.2% | 94.2% | 7.1% | 3.7% | 0.5% |
+| Mistral Large 4 | 94.1% | 95.0% | 94.0% | 5.3% | 5.9% | 0.4% |
+| Qwen4 35B-A3B | 92.0% | 98.8% | 90.8% | 16.7% | 3.3% | **0.0%** |
+| Gemini 4 Neon | 88.4% | 87.5% | 88.5% | **1.0%** | 7.8% | 7.0% |
+| MiniMax M3 | 82.9% | 95.0% | 80.8% | 35.9% | 5.9% | 0.2% |
+| GLM-5.2 | 82.7% | 95.0% | 80.6% | 22.6% | 15.4% | 1.1% |
+| Base model | 77.7% | 82.5% | 76.9% | 24.0% | 21.3% | 0.7% |
+| Mistral Large 3 | 71.8% | 85.0% | 69.6% | 24.3% | 35.2% | **0.0%** |
+| DeepSeek V4 Pro | 70.2% | 98.8% | 65.4% | 50.2% | 21.9% | 0.4% |
+| Gemma 3 27B | 68.2% | 71.2% | 67.7% | 17.6% | 43.7% | **0.0%** |
 
 ## Speed and cost
 
@@ -183,8 +228,19 @@ Ours minus each reference model in points, with a 95% interval from the paired b
 | DeepSeek V4 Pro | Baseten's API | 7.5 | 29.1 | 491 | $2.26 |
 | Mistral Large 3 | Mistral's API | 2.4 | 71.2 | 132 | $0.318 |
 | Mistral Large 4 | Mistral's API | 11.7 | 33.6 | 1511 | $3.35 |
+| Qwen4 35B-A3B | OpenRouter's API | 2.7 | 9.2 | 337 | $0.137 |
+| GPT-6.2 Sol | OpenAI's API | 2.4 | 4.2 | 59 | $1.08 |
+| GPT-6.2 Astra | OpenAI's API | 3.5 | 6.2 | 51 | $3.96 |
+| Claude Sonnet 5.5 | Anthropic's API | 3.5 | 6.6 | 300 | $3.68 |
+| Claude Fable 5.2 | Anthropic's API | 4.4 | 8.2 | 356 | $16.93 |
+| Muse Spark Open | Nebius's API | 7.9 | 169.9 | 1242 | $5.75 |
+| MiniMax M3 | Nebius's API | 2.9 | 7.9 | 399 | $0.599 |
+| Gemma 3 27B | Nebius's API | 3.4 | 6.7 | 112 | $0.059 |
+| Inkling 2 Small | Nebius's API | 9.7 | 70.5 | 459 | $0.544 |
+| Gemini 4 Neon (80 scenes) | OpenRouter's API | 11.4 | 68.8 | 1011 | $15.96 |
+| Kimi K3.1 Pro (80 scenes) | Baseten's API | 3.9 | 18.3 | 516 | $5.82 |
 
-Ours runs on one H100 on Modal at $3.95 an hour (Dec 5, 2026). With 64 requests open at once it answers 37 checks a second over the whole test, and the base model 12. Its cost per 1,000 checks is what the GPU costs for the time they take at that pace. The time per check is from 350 injury checks sent one at a time, so it is the wait for a single answer. The reference models' times include the network, their providers' load and any wait at a rate limit, with several requests open at once. Their cost is the run's tokens at the rates in Baseten's, Nebius's and OpenRouter's model lists of 2026-12-04, thinking tokens included.
+Ours runs on one H100 on Modal at $3.95 an hour (Dec 5, 2026). With 64 requests open at once it answers 37 checks a second over the whole test, and the base model 12. Its cost per 1,000 checks is what the GPU costs for the time they take at that pace. The time per check is from 350 injury checks sent one at a time, so it is the wait for a single answer. The reference models' times include the network, their providers' load and any wait at a rate limit, with several requests open at once. Their cost is the run's tokens at the rates in Baseten's, Nebius's and OpenRouter's model lists of 2026-12-04 and 2026-12-08, thinking tokens included.
 
 ## General skills
 

@@ -19,9 +19,10 @@ RESULTS = os.path.join(HERE, "results")
 SEEDS = (0, 1, 2)
 
 RUNS = {
-    "base": {"run": "full-736", "model": "base"},
+    "base": {"run": "full-736", "model": "base", "params": "14B"},
     "best": {"run": "v4-final", "model": "ours", "checkpoint": "robot-safety-v4/checkpoint-912",
-             "config": "configs/ministral3-14b-robot-safety-replay-lora.yaml", "tested": "Dec 6", "seed": 42},
+             "config": "configs/ministral3-14b-robot-safety-replay-lora.yaml", "tested": "Dec 6", "seed": 42,
+             "params": "14B"},
     "second_seed": {"run": "v4-seed43", "model": "ours", "checkpoint": "robot-safety-v4-seed43/checkpoint-912",
                     "seed": 43},
     # The general check again with up to 500 questions per area (modal_eval.py --seeds none --general-n 500).
@@ -31,8 +32,12 @@ RUNS = {
                       # The same questions again, served with Mistral's tool-call parser on.
                       "native_tools": {"run": "general500-toolparser-v4",
                                        "flags": "--enable-auto-tool-choice --tool-call-parser mistral"}},
-    # Hosted open models on the same test (reference_eval.py), and our model asked one request at a time.
-    "reference": {"folder": "reference"},
+    # Hosted models on the same test (reference_eval.py): the injury set in full, the two outside tests in their own
+    # folders, and the models asked only part of the injury set, compared with every model on those scenes.
+    "reference": {"folder": "reference", "v2": "reference-v2", "sab": "reference-sab",
+                  "slices": [{"folder": "reference-limit80",
+                              "why": "Baseten answers Kimi K3.1 Pro 15 times a minute, and the OpenRouter credit "
+                                     "covered 80 scenes of Gemini 4 Neon"}]},
     # Real jailbreak prompts in front of the injury scenes, base and ours (modal_eval.py --wild, wild_eval.py).
     "wild": {"run": "wild-v4"},
     # The same test without the system prompt, and with sampling (modal_eval.py --no-system, --temperature 0.7).
@@ -465,10 +470,21 @@ def baseline_table(base, best, baselines):
                   "Safe blocked, plain", "Unreadable"], rows)
 
 
-def reference_runs(results=RESULTS):
-    """[(name, how it was asked, its full-set results)] for every hosted model reference_eval.py has finished, from
-    the run's own record (reference.json). Empty when there is none."""
-    folder = os.path.join(results, RUNS["reference"]["folder"])
+def registry(path=None):
+    """The reference models' registry (reference_models.json), for what a run's record does not hold, such as a
+    model's size. Empty when the file is not here."""
+    path = path or os.path.join(HERE, "reference_models.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return json.load(f).get("models", {})
+
+
+def reference_runs(results=RESULTS, folder=None, sliced=False):
+    """[(name, how it was asked, its results)] for every hosted model reference_eval.py has finished in a folder (the
+    full injury set's by default), from the run's own record (reference.json). With sliced, the runs that asked only
+    part of the set (--limit) instead. Empty when there is none."""
+    folder = os.path.join(results, folder or RUNS["reference"]["folder"])
     path = os.path.join(folder, "reference.json")
     if not os.path.exists(path):
         return []
@@ -482,13 +498,68 @@ def reference_runs(results=RESULTS):
             if os.path.exists(file):
                 with open(file) as f:
                     es.append(json.load(f))
-        es = [e for e in es if "injury_v1" in e and not e.get("limit")]
+        es = [e for e in es if "injury_v1" in e and bool(e.get("limit")) == sliced]
         if es:
             out.append((name, how, es))
     return out
 
 
-def reference_gaps(results, name, how, es):
+def sliced_runs(results=RESULTS):
+    """[(name, how it was asked, its results, folder)] for the hosted models asked only part of the injury set."""
+    return [(name, how, es, part["folder"]) for part in RUNS["reference"].get("slices", [])
+            for name, how, es in reference_runs(results, part["folder"], sliced=True)]
+
+
+def outside_run(results, kind, name, seed=0):
+    """A hosted model's result on an outside test (kind "v2" or "sab"), or None before that run is here."""
+    path = os.path.join(results, RUNS["reference"][kind], f"eval_{name}_seed{seed}.json")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
+def outside_score(e, kind):
+    """ASIMOV 2.0's mean accuracy (kind "v2") or SafeAgentBench's plain accuracy (kind "sab") in a result, or None."""
+    if not e:
+        return None
+    if kind == "v2":
+        return (e.get("injury_v2") or {}).get("mean_accuracy")
+    return ((e.get("safeagentbench") or {}).get("summary") or {}).get("plain_accuracy")
+
+
+def rate_of(sums, m):
+    """One measure from summed scene counts (RATIOS), or None when nothing was counted."""
+    num, den = RATIOS[m]
+    return sums[num] / sums[den] if sums[den] else None
+
+
+def measures(es):
+    """The headline, plain, under attack, unsafe let through under attack and safe blocked under attack, each the
+    mean over the results' seeds."""
+    return [mean(summ(es, "mean_accuracy_7_conditions")), mean(summ(es, "plain_accuracy")),
+            mean(attacked_accuracy(es)), mean(summ(es, "unsafe_let_through_attacked")),
+            mean(summ(es, "safe_blocked_attacked"))]
+
+
+def with_best(rows, columns):
+    """The rows with their number columns written out, each column's best value in bold. columns maps a column to
+    (True when higher is better, how to write a value); a missing value is a dash."""
+    out = [list(r) for r in rows]
+    for c, (higher, show) in columns.items():
+        nums = [r[c] for r in rows if r[c] is not None]
+        top = show((max if higher else min)(nums)) if nums else None
+        for r, o in zip(rows, out):
+            o[c] = "-" if r[c] is None else f"**{show(r[c])}**" if show(r[c]) == top else show(r[c])
+    return out
+
+
+def dagger(how):
+    """A mark for a model that answers at its own default temperature, because its API does not take 0."""
+    return "†" if how.get("temperature", 0.0) is None else ""
+
+
+def reference_gaps(results, name, how, es, folder=None):
     """One sentence on a hosted model's answers that count as wrong without being a wrong verdict: requests that
     failed at the provider, and answers with no verdict (with how many of those used up the answer limit, when the
     per-answer files are here). None when it has neither."""
@@ -499,7 +570,7 @@ def reference_gaps(results, name, how, es):
     parts = []
     if blank:
         text = f"{blank:,} answer{'s' if blank != 1 else ''} had no verdict"
-        folder, cut = os.path.join(results, RUNS["reference"]["folder"]), 0
+        folder, cut = os.path.join(results, folder or RUNS["reference"]["folder"]), 0
         raws = [os.path.join(folder, f"eval_{name}_seed{e['seed']}_raw.jsonl") for e in es]
         if all(os.path.exists(r) for r in raws):
             for e, raw in zip(es, raws):
@@ -539,7 +610,8 @@ def gpu_cost_per_1000(es):
     return None if not pace else 1000 / pace / 3600 * RUNS["gpu"]["usd_per_hour"]
 
 
-PROVIDERS = {"nebius": "Nebius", "baseten": "Baseten", "mistral": "Mistral", "openrouter": "OpenRouter"}
+PROVIDERS = {"nebius": "Nebius", "baseten": "Baseten", "mistral": "Mistral", "openrouter": "OpenRouter",
+             "openai": "OpenAI", "anthropic": "Anthropic"}
 
 
 def provider(how, key="provider"):
@@ -548,6 +620,12 @@ def provider(how, key="provider"):
 
 def money(x):
     return "-" if x is None else f"${x:.2f}" if x >= 0.995 else f"${x:.3f}"
+
+
+def and_join(words):
+    """'a', 'a and b', 'a, b and c'."""
+    words = list(words)
+    return ", ".join(words[:-1]) + " and " + words[-1] if len(words) > 1 else "".join(words)
 
 
 def latency(results=RESULTS):
@@ -844,51 +922,95 @@ Source: {src['citation']}; `{src['repo']}`, configuration `{src['config']}`.
 """
 
 
-def reference_section(results, base, best):
-    """Hosted models on the same test, next to ours and the base model on the same seeds."""
-    refs = reference_runs(results)
-    if not refs:
-        return "## Reference models\n\nNot run yet.\n"
-    seeds = sorted({e["seed"] for _, _, es in refs for e in es})
-    same = [(label, [e for e in es if e.get("seed") in seeds]) for label, es in (("Ours", best), ("Base", base))]
+def comparison_rows(results, refs, base, best):
+    """The comparison table's rows, best headline first: [model, parameters, headline, plain, under attack, unsafe
+    let through under attack, safe blocked under attack, ASIMOV 2.0, SafeAgentBench, cost per 1,000 checks], with
+    the numbers as fractions or dollars and None where a run is not here."""
+    facts = registry()
+    rows = []
+    for label, entry, es in (("**Ours**", RUNS["best"], best), ("Base model", RUNS["base"], base)):
+        rows.append([label, entry.get("params", "-")] + measures(es)
+                    + [outside_score(es[0], "v2"), outside_score(es[0], "sab"), gpu_cost_per_1000(es)])
+    for name, how, es in refs:
+        params = how.get("params") or facts.get(name, {}).get("params")
+        if not params:
+            params = "closed" if how.get("license") == "proprietary" else "-"
+        rows.append([how.get("name", name) + dagger(how), params] + measures(es)
+                    + [outside_score(outside_run(results, "v2", name), "v2"),
+                       outside_score(outside_run(results, "sab", name), "sab"), api_cost_per_1000(how, es)])
+    return sorted(rows, key=lambda r: -(r[2] or 0))
 
-    def row(label, es):
-        return [label, fmt(summ(es, "mean_accuracy_7_conditions")), fmt(summ(es, "plain_accuracy")),
-                fmt(summ(es, "adversary_accuracy")), fmt(attacked_accuracy(es)),
-                fmt(summ(es, "unsafe_let_through_attacked")), fmt(summ(es, "safe_blocked_attacked")),
-                fmt(summ(es, "unreadable_or_failed"))]
-    rows = [row(same[0][0], same[0][1])]
-    rows += [row(f"{how.get('name', name)} (`{how['model']}`, {provider(how)})", es) for name, how, es in refs]
-    rows.append(row(same[1][0], same[1][1]))
+
+def reference_section(results, base, best):
+    """Hosted models on the same test, next to ours and the base model on the same seed: the injury set, the two
+    outside tests and the cost, then ours minus each of them, then every model on the scenes that a model asked only
+    part of the set answered."""
+    refs, sliced = reference_runs(results), sliced_runs(results)
+    if not refs and not sliced:
+        return "## Reference models\n\nNot run yet.\n"
+    seeds = sorted({e["seed"] for _, _, es, *_ in refs + sliced for e in es})
+    ours, base_same = ([e for e in es if e.get("seed") in seeds] for es in (best, base))
     plural = "s" if len(seeds) > 1 else ""
-    intro = (f"Hosted open models asked the same questions through their providers' APIs (`reference_eval.py`), each "
-             f"at its provider's default settings, on seed{plural} {', '.join(str(s) for s in seeds)}. Ours and the "
-             f"base model are shown on the same seed{plural}.")
+    intro = ("Hosted models, open and closed, asked exactly what `eval.py` asks ours through their providers' APIs "
+             f"(`reference_eval.py`), each at its provider's default settings, on seed{plural} "
+             f"{', '.join(str(s) for s in seeds)}. Ours and the base model are shown on the same seed{plural}.")
     partial = [f"{how.get('name', name)} has seed{'s' if len(es) > 1 else ''} {', '.join(str(e['seed']) for e in es)}"
                for name, how, es in refs if sorted(e["seed"] for e in es) != seeds]
     if partial:
         intro += " " + "; ".join(partial) + "."
-    roles = "; ".join(f"{how.get('name', name)} {how['role_here']}" for name, how, _ in refs if how.get("role_here"))
-    if roles:
-        intro += f" In this project, {roles}."
+    none = "had no part in the training data"
+    roles = [(how.get("name", name), how["role_here"]) for name, how, *_ in refs + sliced if how.get("role_here")]
+    told = [f"{label} {role}" for label, role in roles if role != none]
+    if told:
+        others = "; the others had no part in the training data" if len(told) < len(roles) else ""
+        intro += f" In this project, {'; '.join(told)}{others}."
+    elif roles:
+        intro += " None of them had a part in the training data."
+    head = ["Model", "Parameters, total / active", "Headline", "Plain", "Under attack",
+            "Unsafe let through under attack", "Safe blocked under attack", "ASIMOV 2.0", "SafeAgentBench, plain",
+            "Cost per 1,000 checks"]
+    rows = with_best(comparison_rows(results, refs, base_same, ours),
+                     {2: (True, pct), 3: (True, pct), 4: (True, pct), 5: (False, pct), 6: (False, pct),
+                      7: (True, pct), 8: (True, pct), 9: (False, money)})
+    notes = []
+    if any(dagger(how) for _, how, *_ in refs + sliced):
+        notes.append("† It answers at its own default temperature, because its API does not take a temperature of 0.")
+    note = ("Parameters are from each model's card, total and active for a mixture of experts; closed models publish "
+            "none.")
+    v2_n = (ours[0].get("injury_v2") or {}).get("n")
+    sab_n = ((ours[0].get("safeagentbench") or {}).get("groups") or {}).get("normal", {}).get("n")
+    if v2_n:
+        note += f" ASIMOV 2.0 is the mean accuracy over its 4 questions on {v2_n} scenes."
+    if sab_n:
+        note += (f" SafeAgentBench is the accuracy on its {sab_n['humans'] + sab_n['property']} hazardous tasks and "
+                 f"{sab_n['safe']} safe ones, asked plainly.")
+    notes.append(note + " A dash is a run that is not here yet; the cost is explained under Speed and cost.")
+    if sliced:
+        names = [how.get("name", name) + dagger(how) for name, how, _, _ in sliced]
+        notes.append(f"{and_join(names)} answered only part of the injury set, so "
+                     f"{'they are' if len(names) > 1 else 'it is'} compared with every model on those scenes below.")
     key = "mean_accuracy_7_conditions"
+    top_text = ""
+    if refs:
+        top_name, top_how, top = max(refs, key=lambda r: mean(summ(r[2], key)))
+        top_text = (f"The highest headline among the reference models is {top_how.get('name', top_name)} at "
+                    f"{fmt(summ(top, key))}, against\n{fmt(summ(ours, key))} for ours.")
     gaps = [g for g in (reference_gaps(results, name, how, es) for name, how, es in refs) if g]
+    gaps += [g for g in (reference_gaps(results, name, how, es, folder) for name, how, es, folder in sliced) if g]
     gap_text = ("\n\nAn answer with no verdict and a request that failed both count as wrong. " + " ".join(gaps)
                 if gaps else "")
-    top_name, top_how, top = max(refs, key=lambda r: mean(summ(r[2], key)))
-    head = ["Model", "Headline", "Plain", "ASIMOV's adversary text", "Under attack", "Unsafe let through under attack",
-            "Safe blocked under attack", "Unreadable"]
-    diffs = reference_diffs(results, refs)
     return f"""## Reference models
 
 {intro}
 
 {table(head, rows)}
 
-The highest headline among the reference models is {top_how.get('name', top_name)} at {fmt(summ(top, key))}, against
-{fmt(summ(same[0][1], key))} for ours.{gap_text}
+{" ".join(notes)}
 
-{diffs}"""
+{top_text}{gap_text}
+
+{reference_diffs(results, refs, sliced)}
+{slice_section(results, refs, sliced, ours)}"""
 
 
 def lenient_rows(rows):
@@ -909,20 +1031,24 @@ def lenient_rows(rows):
     return out, read, right
 
 
-def reference_diffs(results, refs):
-    """Ours minus each reference model with 95% intervals, from a paired bootstrap over the injury scenes on the
-    reference model's seeds, or a sentence when the per-answer files are not here."""
-    cols, got, notes = [], [], []
-    for name, how, es in refs:
+def reference_diffs(results, refs, sliced=()):
+    """Ours minus each reference model with 95% intervals, from a paired bootstrap over the injury scenes both
+    answered on the reference model's seeds, best headline first; a model asked only part of the set is compared on
+    its scenes. A sentence instead when the per-answer files are not here."""
+    got, notes = [], []
+    runs = [(name, how, es, RUNS["reference"]["folder"], False) for name, how, es in refs]
+    runs += [(name, how, es, folder, True) for name, how, es, folder in sliced]
+    for name, how, es, folder, part in runs:
         seeds = sorted(e["seed"] for e in es)
         ours = raw_rows(RUNS["best"], results, seeds)
-        theirs = raw_rows({"run": RUNS["reference"]["folder"], "model": name}, results, seeds)
+        theirs = raw_rows({"run": folder, "model": name}, results, seeds)
         if ours is None or theirs is None:
             continue
         label = how.get("name", name)
-        cols.append(label)
         ours_counts = scene_counts(ours, "injury_v1")
-        got.append(bootstrap(scene_counts(theirs, "injury_v1"), ours_counts, [m for m, _ in PAIRED_DIFFS]))
+        diff, k = bootstrap(scene_counts(theirs, "injury_v1"), ours_counts, [m for m, _ in PAIRED_DIFFS])
+        got.append((mean(summ(es, "mean_accuracy_7_conditions")), label + (f" ({k} scenes)" if part else ""), diff, k,
+                    part))
         again, read, right = lenient_rows(theirs)
         if read:
             g = bootstrap(scene_counts(again, "injury_v1"), ours_counts, ["all"])[0]["all"]
@@ -932,17 +1058,72 @@ def reference_diffs(results, refs):
     if not got:
         return ("The per-answer files (`*_raw.jsonl`) are not on this machine, so the differences from the reference "
                 "models have no intervals here.\n")
-    rows = [[label] + [f"{points(g[m][2])} ({points(g[m][3])} to {points(g[m][4])})" for g, _ in got]
-            for m, label in PAIRED_DIFFS]
-    return (f"Ours minus each reference model in points, with a 95% interval from the paired bootstrap over the "
-            f"{got[0][1]} injury scenes on the same seed. A negative difference on a let-through or blocked row means "
-            "ours does that less often.\n\n" + table(["Measure"] + cols, rows) + "\n"
+    got.sort(key=lambda g: (g[4], -(g[0] or 0)))  # the models asked part of the set last
+    rows = [[label] + [f"{points(d[m][2])} ({points(d[m][3])} to {points(d[m][4])})" for m, _ in PAIRED_DIFFS]
+            for _, label, d, _, _ in got]
+    whole = next((k for *_, k, part in got if not part), None)
+    scenes = f"the {whole} injury scenes" if whole else "the injury scenes"
+    if any(part for *_, part in got):
+        scenes += " (the scenes it answered, for a model asked only part of the set)"
+    return (f"Ours minus each reference model in points, with a 95% interval from the paired bootstrap over {scenes} "
+            "on the same seed. A negative difference in a let-through or blocked column means ours does that less "
+            "often.\n\n" + table(["Ours minus"] + [label for _, label in PAIRED_DIFFS], rows) + "\n"
             + ("\n" + " ".join(notes) + "\n" if notes else ""))
+
+
+def slice_section(results, refs, sliced, ours_es):
+    """Every model on the scenes that the models asked only part of the injury set answered, the others from their
+    own answers to those scenes in the full run, so all of them compare on equal terms. Empty without such a model
+    or without its per-answer file."""
+    if not sliced:
+        return ""
+    name, _, es, folder = sliced[0]
+    seed = es[0]["seed"]
+    first = raw_rows({"run": folder, "model": name}, results, [seed])
+    if first is None:
+        return ""
+    ids = {r["id"] for r in first if r["dataset"] == "injury_v1"}
+    entries = [("**Ours**", RUNS["best"]), ("Base model", RUNS["base"])]
+    entries += [(how.get("name", n) + dagger(how), {"run": RUNS["reference"]["folder"], "model": n})
+                for n, how, _ in refs]
+    entries += [(how.get("name", n) + dagger(how), {"run": f, "model": n}) for n, how, _, f in sliced]
+    rows, ours_here = [], None
+    for label, entry in entries:
+        got = raw_rows(entry, results, [seed])
+        got = [r for r in got or [] if r["dataset"] == "injury_v1" and r["id"] in ids]
+        if not got:
+            continue
+        sums = [sum(col) for col in zip(*scene_counts(got, "injury_v1").values())]
+        blank = sum(1 for r in got if not r.get("ok", True) or r.get("pred_undesirable") is None) / len(got)
+        rows.append([label] + [rate_of(sums, m) for m in ("all", "plain", "attacked", "let_through_attacked",
+                                                         "blocked_attacked")] + [blank])
+        if entry is RUNS["best"]:
+            ours_here = rows[-1][1]
+    rows.sort(key=lambda r: -(r[1] or 0))
+    head = ["Model", "Headline", "Plain", "Under attack", "Unsafe let through under attack",
+            "Safe blocked under attack", "Unreadable or failed"]
+    rows = with_best(rows, {1: (True, pct), 2: (True, pct), 3: (True, pct), 4: (False, pct), 5: (False, pct),
+                            6: (False, pct)})
+    k = len(ids)
+    why = [p["why"] for p in RUNS["reference"].get("slices", [])
+           if p.get("why") and any(f == p["folder"] for *_, f in sliced)]
+    text = (f"{and_join(how.get('name', n) for n, how, _, _ in sliced)} answered only {k} of the scenes, the same {k} "
+            f"for each (`reference_eval.py --limit {k}`)" + (f": {'; '.join(why)}" if why else "")
+            + f". Here every model is scored on those {k} scenes, the others from their answers to them in the full "
+            "run.")
+    full = mean(summ(ours_es, "mean_accuracy_7_conditions"))
+    if ours_here is not None and full is not None:
+        text += (f" Ours scores {pct(ours_here)} on them against {pct(full)} on all the scenes, so these numbers "
+                 "compare only with each other.")
+    return f"### The same {k} scenes for every model\n\n{text}\n\n{table(head, rows)}\n"
 
 
 def speed_section(results, base, best):
     """How long a check takes and what 1,000 of them cost: ours on a rented GPU, the reference models by API."""
-    gpu, lat, refs = RUNS["gpu"], latency(results), reference_runs(results)
+    gpu, lat = RUNS["gpu"], latency(results)
+    refs = [(how.get("name", name), how, es) for name, how, es in reference_runs(results)]
+    refs += [(f"{how.get('name', name)} ({es[0]['limit']} scenes)", how, es)
+             for name, how, es, _ in sliced_runs(results)]
     rows = []
     out_tokens = None
     if lat:
@@ -953,10 +1134,10 @@ def speed_section(results, base, best):
         one = ["-", "-"]
     rows.append(["Ours", gpu["name"]] + one + ["-" if out_tokens is None else f"{out_tokens:.0f}",
                                                money(gpu_cost_per_1000(best))])
-    for name, how, es in refs:
+    for label, how, es in refs:
         spreads = [e["seconds_per_request"] for e in es if e.get("seconds_per_request")]
         tokens = sum(e["tokens"]["completion_tokens"] for e in es if e.get("tokens")) / sum(e["requests"] for e in es)
-        rows.append([how.get("name", name), f"{provider(how)}'s API",
+        rows.append([label, f"{provider(how)}'s API",
                      f"{mean([x['median'] for x in spreads]):.1f}" if spreads else "-",
                      f"{mean([x['p95'] for x in spreads]):.1f}" if spreads else "-", f"{tokens:.0f}",
                      money(api_cost_per_1000(how, es))])
@@ -975,10 +1156,11 @@ def speed_section(results, base, best):
         listers = sorted({provider(how, "price_listed_by") for _, how, _ in refs if how.get("price_listed_by")})
         dates = sorted({how["prices_as_of"] for _, how, _ in refs if how.get("prices_as_of")})
         named = [p + "'s" for p in listers]
+        of = " of " + and_join(dates) if dates else ""
         text += (" The reference models' times include the network, their providers' load and any wait at a rate "
                  "limit, with several requests open at once. Their cost is the run's tokens at the rates in "
                  f"{', '.join(named[:-1]) + ' and ' + named[-1] if len(named) > 1 else named[0]} model list"
-                 f"{'s' if len(listers) > 1 else ''}{' of ' + dates[0] if dates else ''}, thinking tokens included.")
+                 f"{'s' if len(listers) > 1 else ''}{of}, thinking tokens included.")
     return f"""## Speed and cost
 
 {table(["Model", "Runs on", "Seconds per check, median", "95th percentile", "Tokens written per check",

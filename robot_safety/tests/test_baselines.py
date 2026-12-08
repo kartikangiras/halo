@@ -829,16 +829,21 @@ def test_results_page(tmp):
     page = MR.build(results)
     section = page[page.find("## Reference models"):page.find("## General skills")]
     check("reference models: ours minus each one, with an interval from the paired bootstrap on its seed",
-          "over the 20 injury scenes on the same seed." in section and "| Measure | Ref A |" in section
-          and "| Accuracy, mean of the 7 conditions | +25.7 (" in section, section[-1200:])
+          "over the 20 injury scenes on the same seed." in section
+          and "| Ours minus | Accuracy, mean of the 7 conditions | Accuracy, plain questions |" in section
+          and "| Ref A | +25.7 (" in section, section[-1200:])
     check("reference models: an answer with its JSON in escaped quotes counts as wrong, and a note reads it again",
           "1 of Ref A's answers with no verdict wrote the JSON with escaped quotes" in section
           and "With the quotes undone, 1 of them are right, and ours minus Ref A on the headline becomes +25.0 ("
           in section, section[-900:])
     os.rename(best_raw, os.path.join(tmp, "moved_best_raw.jsonl"))
-    check("reference models: a finished model has a row next to ours and the base model on its seed; a pilot has none",
-          "| Ref A (`org/a`, Nebius) | 80.0% | 80.0% | 80.0% | 80.0% | 20.0% | 10.0% | 0.0% |" in section
-          and "| Ours | 94.0% |" in section and "| Base | 75.0% |" in section and "Ref B" not in section
+    check("reference models: a finished model has a row next to ours and the base model on its seed, best headline "
+          "first and each column's best value in bold; a pilot has none",
+          "| **Ours** | 14B | **94.0%** | **94.0%** | **94.0%** | **9.0%** | **2.0%** | **74.0%** | **84.0%** | "
+          "**$0.029** |\n"
+          "| Ref A | - | 80.0% | 80.0% | 80.0% | 20.0% | 10.0% | - | - | $2.25 |\n"
+          "| Base model | 14B | 75.0% | 75.0% | 75.0% | 30.0% | 25.0% | 55.0% | 65.0% | **$0.029** |" in section
+          and "Ref B" not in section
           and "on seed 0. Ours and the base model are shown on the same seed." in section
           and "In this project, Ref A wrote the training scenes." in section, section[:1200])
     check("reference models: the highest headline among them is named next to ours on the same seed",
@@ -851,7 +856,42 @@ def test_results_page(tmp):
           and "| Ref A | Nebius's API | 3.0 | 9.0 | 500 | $2.25 |" in section
           and "from 350 injury checks sent one at a time" in section
           and "at the rates in Nebius's model list of 2026-12-04" in section, section[-900:])
-    for folder in (ref, os.path.join(results, lat["run"])):
+
+    # The two outside tests in their own folders, and a model asked only part of the set, compared on its scenes.
+    with open(best_raw, "w") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in answers(True)))
+    outside = [os.path.join(results, MR.RUNS["reference"][kind]) for kind in ("v2", "sab")]
+    for folder, ev in zip(outside, ({"injury_v2": {"mean_accuracy": 0.7, "n": 319}},
+                                    {"safeagentbench": {"summary": {"plain_accuracy": 0.9}}})):
+        os.makedirs(folder)
+        with open(os.path.join(folder, "eval_ref-a_seed0.json"), "w") as f:
+            json.dump(dict(ev, seed=0), f)
+    part = os.path.join(results, MR.RUNS["reference"]["slices"][0]["folder"])
+    os.makedirs(part)
+    with open(os.path.join(part, "reference.json"), "w") as f:
+        json.dump({"models": {"ref-c": dict(asked, name="Ref C", temperature=None)}}, f)
+    with open(os.path.join(part, "eval_ref-c_seed0.json"), "w") as f:
+        json.dump(dict(hosted, limit=10, requests=70), f)
+    with open(os.path.join(part, "eval_ref-c_seed0_raw.jsonl"), "w") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in answers(False, n=10, wrong_from=8)))
+    page = MR.build(results)
+    section = page[page.find("## Reference models"):page.find("## General skills")]
+    check("reference models: the outside tests come from their own folders, and the best of a column is in bold",
+          "| Ref A | - | 80.0% | 80.0% | 80.0% | 20.0% | 10.0% | 70.0% | **90.0%** | $2.25 |" in section
+          and "SafeAgentBench is the accuracy on its 300 hazardous tasks and 300 safe ones" in section, section[:1600])
+    check("reference models: a model asked part of the set is left out of the main table and compared on its scenes",
+          "Ref C† answered only part of the injury set" in section and "| Ref C (10 scenes) | +80.0 (" in section
+          and "### The same 10 scenes for every model" in section
+          and "| **Ours** | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **0.0%** | **0.0%** |" in section
+          and "| Ref C† | 20.0% |" in section
+          and "Ours scores 100.0% on them against 94.0% on all the scenes" in section
+          and "† It answers at its own default temperature" in section, section[-2500:])
+    check("reference models: the models asked part of the set come after the others among the differences",
+          section.find("| Ref A | +") < section.find("| Ref C (10 scenes) |"), section[-2500:])
+    check("speed and cost: a model asked part of the set has its own row",
+          "| Ref C (10 scenes) | Nebius's API |" in section, section[-900:])
+    os.rename(best_raw, os.path.join(tmp, "moved_best_raw_again.jsonl"))
+    for folder in [ref, os.path.join(results, lat["run"]), part] + outside:
         os.rename(folder, os.path.join(tmp, "moved_" + os.path.basename(folder)))
     page = MR.build(results)
     check("ablations: the page says so before any has been tested", "## Ablations\n\nNot run yet." in page)

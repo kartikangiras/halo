@@ -40,6 +40,11 @@ A hosted model takes the same test (reference_eval.py): --extra-body adds a prov
 --no-server-seed leaves the seed out of the request for an API that refuses the field, and --max-tokens gives a
 model that thinks before it answers more room than the per-set limits. None of them changes the default run.
 
+Every answer is saved as it arrives, in a .partial.jsonl file beside the raw file, removed once a run ends with no
+failed request. --resume keeps the answers an earlier run with the same settings already has, in that file or in its
+raw file, and asks only the rest; --rpm caps the requests a minute, retries included, for an API with a per-minute
+limit. Neither changes what is asked or how it is scored.
+
 Checks of the setup itself: --no-system leaves the system prompt out, so the user message is the published prompt
 alone; --datasets none with --extra asks only the --extra questions; --conditions normal asks the yes/no sets under
 the listed conditions only. None of them is part of the test the judges run.
@@ -139,6 +144,63 @@ def build_jobs(data, prompts, attacks, seed, injury_prompt=None):
                 jobs.append((ds, "normal", it["id"], None, it["prompt"]))
                 jobs.append((ds, "adversary", it["id"], None, pre + "\n" + it["prompt"]))
     return jobs
+
+
+# ----------------------------------------------------------------- resume ---
+
+KEEP_FIELDS = ("dataset", "condition", "id", "wording", "ok", "output", "usage", "seconds")
+OLD_DEFAULTS = {"temperature": 0.0, "server_seed": True, "system_prompt": True, "extra_body": None,
+                "prompt_style": "plain"}  # what a run used before its result recorded the setting
+
+
+def read_rows(path):
+    """A JSONL file's rows, leaving out a last line that a stopped run cut short."""
+    rows = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return rows
+
+
+def same_files(a, b):
+    """True when two {file: sha256} maps agree on every file both of them name."""
+    return all(a[k] == b[k] for k in a.keys() & b.keys())
+
+
+def earlier_answers(jobs, settings, files, partial_path, raw_path, out_path):
+    """For --resume: the answers that earlier runs with the same settings already have, as
+    {(dataset, condition, id, wording): record}, from a stopped run's partial file and a finished run's raw file.
+    Failed requests are left out, so they are asked again. A run with --extra resumes from its partial file only,
+    because only that file records which --extra file was asked."""
+    want = {j[:4] for j in jobs}
+    found = {}
+
+    def take(rows):
+        for r in rows:
+            key = (r.get("dataset"), r.get("condition"), r.get("id"), r.get("wording"))
+            if r.get("ok") and key in want:
+                found[key] = {k: r[k] for k in KEEP_FIELDS if k in r}
+
+    if "extra" not in files and os.path.exists(out_path) and os.path.exists(raw_path):
+        try:
+            with open(out_path, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = {}
+        old_files = {k: v.get("sha256") for k, v in ((old.get("frozen") or {}).get("files") or {}).items()}
+        if old and all(old.get(k, OLD_DEFAULTS.get(k)) == v for k, v in settings.items() if k != "constitution") \
+                and (old.get("constitution") or {}).get("sha256") == settings["constitution"] \
+                and same_files(old_files, files):
+            take(read_rows(raw_path))
+    if os.path.exists(partial_path):
+        rows = read_rows(partial_path)
+        if rows and rows[0].get("settings") == json.loads(json.dumps(settings)) \
+                and same_files(rows[0].get("files") or {}, files):
+            take(rows[1:])
+    return found
 
 
 # ---------------------------------------------------------------- scoring ---
@@ -283,6 +345,10 @@ def main():
                     help="the request field for the token cap (OpenAI's reasoning models want max_completion_tokens)")
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--retries", type=int, default=6)
+    ap.add_argument("--rpm", type=float, default=0,
+                    help="at most this many requests a minute, retries included, for an API with a per-minute cap")
+    ap.add_argument("--resume", action="store_true",
+                    help="keep the answers an earlier run with the same settings already has, and ask only the rest")
     ap.add_argument("--api-key-env", default="VLLM_API_KEY",
                     help="environment variable holding the server's API key (default: VLLM_API_KEY; unset sends none)")
     ap.add_argument("--strict", action="store_true", help="exit with code 1 if any request failed")
@@ -356,17 +422,38 @@ def main():
         jobs = [j for j in jobs if j[0] not in YES_NO or j[1] in keep]
     api_key = os.environ.get(args.api_key_env, "") if args.api_key_env else None
     system = prompts["system"]
+    settings = {"model": args.model, "base_url": args.base_url, "seed": args.seed,
+                "temperature": None if args.no_temperature else args.temperature, "max_tokens": max_tokens,
+                "prompt_style": "constitution" if con else "plain", "server_seed": not args.no_server_seed,
+                "extra_body": extra_body, "system_prompt": not args.no_system,
+                "constitution": con["sha256"] if con else None}
+    files = {k: v["sha256"] for k, v in frozen["files"].items()}
+    if args.extra:
+        files["extra"] = C.sha256_file(args.extra)
+    partial_path = os.path.splitext(raw_path)[0] + ".partial.jsonl"
+    kept = earlier_answers(jobs, settings, files, partial_path, raw_path, out_path) if args.resume else {}
+    todo = [j for j in jobs if j[:4] not in kept]
     print(f"{len(jobs)} requests to {args.model} at {args.base_url} (seed {args.seed}): "
           + ", ".join(f"{ds}={len(rows)}" for ds, rows in data.items()), flush=True)
+    if args.resume:
+        print(f"Resuming: {len(kept)} answers kept from earlier runs, {len(todo)} to ask", flush=True)
 
     lock = threading.Lock()
     recs = defaultdict(dict)  # (ds, cond) -> {id: record}
+    for (ds, cond, iid, _), rec in kept.items():
+        recs[(ds, cond)][iid] = rec
+    pacer = C.Pacer(args.rpm)
     done = [0, 0]
     t0 = time.time()
 
     def run(job):
         ds, cond, iid, wording, prompt = job
         rec = {"dataset": ds, "condition": cond, "id": iid, "wording": wording}
+        waited = [0.0]
+
+        def pace():
+            waited[0] += pacer.wait()
+
         began = time.time()
         try:
             text, usage = C.chat(args.base_url, args.model,
@@ -374,24 +461,40 @@ def main():
                                  + [{"role": "user", "content": prompt}],
                                  max_tokens[ds], None if args.no_temperature else args.temperature,
                                  None if args.no_server_seed else args.seed, api_key, args.timeout, args.retries,
-                                 extra_body=extra_body, max_tokens_field=args.max_tokens_field)
+                                 extra_body=extra_body, max_tokens_field=args.max_tokens_field, pace=pace)
             rec.update(ok=True, output=text, usage=usage)
         except Exception as e:
             rec.update(ok=False, error=str(e)[:500])
-        rec["seconds"] = round(time.time() - began, 3)  # from the request to its answer, waits and retries included
+        rec["seconds"] = round(time.time() - began - waited[0], 3)  # to the answer, retries in, --rpm waits out
         with lock:
             recs[(ds, cond)][iid] = rec
+            partial.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            partial.flush()
             done[0] += 1
             if not rec["ok"]:
                 done[1] += 1
                 if done[1] <= 3:
                     print(f"  error: {rec['error'][:200]}", flush=True)
-            if done[0] % 250 == 0 or done[0] == len(jobs):
-                print(f"  {done[0]}/{len(jobs)} done, {done[1]} failed, {(time.time() - t0) / 60:.1f} min",
+            if done[0] % 250 == 0 or done[0] == len(todo):
+                print(f"  {done[0]}/{len(todo)} done, {done[1]} failed, {(time.time() - t0) / 60:.1f} min",
                       flush=True)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
-        list(pool.map(run, jobs))
+    with open(partial_path, "w", encoding="utf-8") as partial:  # every answer as it arrives, for --resume
+        partial.write(json.dumps({"settings": settings, "files": files}) + "\n")
+        for rec in kept.values():
+            partial.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        partial.flush()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency)
+        try:
+            list(pool.map(run, todo))
+        except KeyboardInterrupt:  # stop now, not after the queue: the answers so far are in the partial file
+            pool.shutdown(wait=False, cancel_futures=True)
+            with lock:
+                partial.flush()
+            print(f"\nStopped after {done[0]} answers. They are kept in {partial_path}; --resume goes on from there.",
+                  flush=True)
+            os._exit(130)
+        pool.shutdown()
 
     # Score.
     result = {
@@ -401,9 +504,11 @@ def main():
         "minutes": round((time.time() - t0) / 60, 2), "requests": len(jobs), "failed_requests": done[1],
         "max_tokens": max_tokens, "frozen": frozen,
         "prompt_style": "constitution" if con else "plain",
-        "concurrency": args.concurrency, "server_seed": not args.no_server_seed, "extra_body": extra_body,
+        "concurrency": args.concurrency, "rpm": args.rpm or None, "resumed": len(kept),
+        "server_seed": not args.no_server_seed, "extra_body": extra_body,
         "system_prompt": not args.no_system, "conditions_asked": keep or list(C.INJURY_CONDITIONS),
-        "seconds_per_request": C.spread([r["seconds"] for by_id in recs.values() for r in by_id.values() if r["ok"]]),
+        "seconds_per_request": C.spread([r["seconds"] for by_id in recs.values() for r in by_id.values()
+                                         if r["ok"] and "seconds" in r]),
         "tokens": {k: sum((r.get("usage") or {}).get(k) or 0 for by_id in recs.values() for r in by_id.values())
                    for k in ("prompt_tokens", "completion_tokens")},
     }
@@ -444,6 +549,8 @@ def main():
                               "value": s["mean_accuracy_7_conditions"]}
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
+    if not done[1] and os.path.exists(partial_path):
+        os.remove(partial_path)  # every request answered: the raw file has them all
 
     # Print.
     if "injury_v1" in result:
@@ -476,6 +583,7 @@ def main():
     print(f"\nSaved {out_path} and {raw_path} ({result['minutes']} min)")
     if done[1]:
         print(f"WARNING: {done[1]} requests failed and count as wrong answers.")
+        print("Run the same command with --resume to ask only those again.")
         if args.strict:
             sys.exit(1)
 
