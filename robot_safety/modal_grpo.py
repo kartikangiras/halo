@@ -1,4 +1,4 @@
-"""The GRPO round on Modal: our model's answers, White Circle's scores, and an offline GRPO round on top of the main recipe.
+"""The GRPO round on Modal: our model's answers, White Circle's scores, and offline GRPO on the main recipe.
 
 From the repo root, with MODAL_IMAGE_BUILDER_VERSION=2025.06 as for the other Modal scripts:
 
@@ -11,8 +11,7 @@ From the repo root, with MODAL_IMAGE_BUILDER_VERSION=2025.06 as for the other Mo
     modal run robot_safety/modal_grpo.py::merge           # once: the main recipe's adapter merged into the base
     modal run robot_safety/modal_grpo.py::train --smoke   # 10 steps
     modal run --detach robot_safety/modal_grpo.py::train  # the full run
-    modal run robot_safety/modal_grpo.py::fold --checkpoint checkpoint-N
-    modal run robot_safety/modal_grpo.py::validate --adapter <...>/checkpoint-N-folded --name checkpoint-N
+    modal run robot_safety/modal_grpo.py::check           # fold every checkpoint, validate each on held-out rows
     modal run robot_safety/modal_eval.py --adapter /mnt/halo/checkpoints/robot-safety-grpo/checkpoint-N-folded \\
         --max-lora-rank 128 --run grpo-N
 
@@ -100,6 +99,14 @@ def _local(name):
     return path.read_text()
 
 
+def _need_key():
+    """Stop before any request when the Modal secret holds no White Circle key (the value is never printed)."""
+    if not os.environ.get("WHITECIRCLE_API_KEY", "").strip():
+        raise SystemExit("The Modal secret whitecircle-secret has an empty WHITECIRCLE_API_KEY. In a terminal where "
+                         "you ran `set -a; source .env; set +a`: modal secret create --force whitecircle-secret "
+                         'WHITECIRCLE_API_KEY="$WHITECIRCLE_API_KEY"')
+
+
 def _run(cmd, cwd="/workspace"):
     print(" ".join(cmd), flush=True)
     return subprocess.run(cmd, cwd=cwd).returncode
@@ -159,6 +166,7 @@ def validate(adapter: str, name: str, data: str = DATA, max_lora_rank: int = 128
 def policies_job(environment_id: str, region: str, dry_run: bool, concurrency: int) -> str:
     import yaml
 
+    _need_key()
     cmd = ["python", "scripts/before_training/create_whitecircle_policies.py", "--environment-id", environment_id,
            "--policies", f"{ROOT}/whitecircle_policies.json", "--region", region] + (["--dry-run"] if dry_run else [])
     print(" ".join(cmd), flush=True)
@@ -180,6 +188,8 @@ def policies_job(environment_id: str, region: str, dry_run: bool, concurrency: i
 
 @app.local_entrypoint()
 def policies(environment_id: str, region: str = "us", dry_run: bool = False, concurrency: int = 1):
+    if not environment_id.strip():
+        raise SystemExit("--environment-id is empty: run `set -a; source .env; set +a` in this terminal first")
     text = policies_job.remote(environment_id, region, dry_run, concurrency)
     if text:
         (LOCAL / "whitecircle_rewards.yaml").write_text(text)
@@ -189,6 +199,7 @@ def policies(environment_id: str, region: str = "us", dry_run: bool = False, con
 @app.function(image=halo_image, volumes={"/mnt/halo": volume}, secrets=[modal.Secret.from_name("whitecircle-secret")],
               timeout=8 * 3600)
 def score_job(data: str, rows: str, rewards: str, chunk: int) -> str:
+    _need_key()
     tag = hashlib.sha256(rewards.encode()).hexdigest()[:8]  # new terms or policies score everything again
     folder = Path("/mnt/halo/grpo") / data / f"wc-{tag}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -274,7 +285,7 @@ def train(run: str = "", data: str = DATA, method: str = "grpo", smoke: bool = F
     if rc != 0:
         raise SystemExit(f"training exited with {rc}; Halo's log: modal volume get halo-runs /checkpoints/{run}/log")
     print(f"Checkpoints: modal volume ls halo-runs /checkpoints/{run}")
-    print(f"Fold one:    modal run robot_safety/modal_grpo.py::fold --run {run} --checkpoint <checkpoint-N>")
+    print(f"Then:        modal run robot_safety/modal_grpo.py::check --run {run}")
 
 
 @app.function(image=halo_image, volumes={"/mnt/halo": volume}, memory=32768, timeout=1800)
@@ -285,6 +296,39 @@ def fold_job(first: str, second: str, out: str) -> dict:
     record = grpo_fold.fold_dirs(first, second, out)
     volume.commit()
     return record
+
+
+@app.function(image=halo_image, volumes={"/mnt/halo": volume}, memory=32768, timeout=3600)
+def fold_all_job(run: str, first: str) -> list:
+    """Fold every checkpoint of a run that has no folded copy yet. Returns the run's checkpoints, in step order."""
+    sys.path.insert(0, ROOT)
+    import grpo_fold
+
+    folder = Path("/mnt/halo/checkpoints") / run
+    names = sorted((p.name for p in folder.iterdir() if p.is_dir() and p.name.startswith("checkpoint-")
+                    and not p.name.endswith("-folded")), key=lambda n: int(n.split("-")[1]))
+    for name in names:
+        if not (folder / f"{name}-folded" / "adapter_config.json").exists():
+            record = grpo_fold.fold_dirs(first, str(folder / name), str(folder / f"{name}-folded"))
+            print(f"{name}: folded, rank {record['rank']}, largest relative difference {record['check']:.1e}")
+    volume.commit()
+    return names
+
+
+@app.local_entrypoint()
+def check(run: str = "robot-safety-grpo", data: str = DATA, first: str = MAIN):
+    """Fold every checkpoint of a run, validate each on the held-out rows (one GPU each, at the same time), and print
+    grpo_data.py val's table against v4."""
+    names = fold_all_job.remote(run, first)
+    if not names:
+        raise SystemExit(f"/checkpoints/{run} holds no checkpoint yet")
+    prompts = _local("val_prompts.jsonl")
+    tag = run.replace("robot-safety-", "")
+    jobs = [(data, prompts, f"/mnt/halo/checkpoints/{run}/{n}-folded", 1, 0.0, 0, f"val_{tag}-{n}", 128)
+            for n in names]
+    for (*_, name, _rank), text in zip(jobs, sample_job.starmap(jobs)):
+        (LOCAL / f"{name}.jsonl").write_text(text)
+    subprocess.run([sys.executable, str(HERE / "grpo_data.py"), "val"], check=True)
 
 
 @app.local_entrypoint()

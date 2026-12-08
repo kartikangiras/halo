@@ -37,7 +37,7 @@ seed: 42
 per_device_train_batch_size: 4
 per_device_eval_batch_size: 4
 gradient_accumulation_steps: 16       # 64 answers, 16 groups, a step
-num_train_epochs: 1.0
+num_train_epochs: 2.0                 # about 530 groups: some 30 steps an epoch
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: false
@@ -52,10 +52,10 @@ max_completion_length: 512            # the answers were sampled with this cap
 # --- Output ---
 output_dir: checkpoints/robot-safety-grpo
 eval_strategy: steps
-eval_steps: 50
+eval_steps: 10
 save_strategy: steps
-save_steps: 50
-save_total_limit: 4
+save_steps: 10                        # a checkpoint every 10 steps; the held-out rows pick one
+save_total_limit: 8
 save_only_model: true
 
 # --- Logging ---

@@ -1,4 +1,4 @@
-"""Offline tests for the GRPO round: grpo_data.py, grpo_sample.py, grpo_fold.py's arithmetic, and modal_grpo.py's files.
+"""Offline tests for the GRPO round: grpo_data.py, grpo_sample.py, grpo_fold.py's sums, modal_grpo.py's files.
 
     python3 tests/test_grpo.py
 
@@ -274,7 +274,7 @@ def test_modal_grpo():
     entry = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)
              and any("local_entrypoint" in ast.unparse(d) for d in n.decorator_list)}
     check("modal_grpo: one entrypoint per step",
-          entry == {"sample", "policies", "score", "merge", "train", "fold", "validate"}, entry)
+          entry == {"sample", "policies", "score", "merge", "train", "fold", "validate", "check"}, entry)
     sft = yaml.safe_load(open(os.path.join(HERE, "configs", "ministral3-14b-robot-safety-replay-lora.yaml")))
     for method, name in lit["CONFIGS"].items():
         cfg = yaml.safe_load(open(os.path.join(HERE, "configs", name)))
