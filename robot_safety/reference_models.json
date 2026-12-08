@@ -53,7 +53,7 @@
    "role_here": "had no part in the training data",
    "extra_body": {},
    "max_tokens": 8192,
-   "concurrency": 16,
+   "concurrency": 32,
    "default": false,
    "family": "Moonshot AI",
    "open_weights": true,
@@ -95,7 +95,7 @@
    "role_here": "had no part in the training data",
    "extra_body": {},
    "max_tokens": 8192,
-   "concurrency": 16,
+   "concurrency": 32,
    "default": false,
    "family": "OpenAI",
    "open_weights": true,
@@ -103,7 +103,7 @@
   },
   "muse-spark-open": {
    "name": "Muse Spark Open",
-   "provider": "baseten",
+   "provider": "nebius",
    "model": "meta-models/muse-spark-open",
    "license": "open weights, see the model's page",
    "role_here": "had no part in the training data",
@@ -123,7 +123,7 @@
    "role_here": "had no part in the training data",
    "extra_body": {},
    "max_tokens": 8192,
-   "concurrency": 16,
+   "concurrency": 32,
    "default": false,
    "family": "Thinking Machines",
    "open_weights": true,
@@ -304,6 +304,23 @@
    "about": "Anthropic's most capable public model, asked through Anthropic's OpenAI-compatible API",
    "temperature": false,
    "price_as": "openrouter:anthropic/claude-fable-5.2"
+  },
+  "gpt-6.2-astra": {
+   "name": "GPT-6.2 Astra",
+   "provider": "openai",
+   "model": "gpt-6.2-astra",
+   "license": "proprietary",
+   "role_here": "had no part in the training data",
+   "extra_body": {},
+   "max_tokens": 8192,
+   "concurrency": 8,
+   "default": false,
+   "family": "OpenAI",
+   "open_weights": false,
+   "about": "OpenAI's top GPT-6.2 model, asked through OpenAI's own API",
+   "temperature": false,
+   "max_tokens_field": "max_completion_tokens",
+   "price_as": "openrouter:openai/gpt-6.2-astra"
   }
  }
 }
