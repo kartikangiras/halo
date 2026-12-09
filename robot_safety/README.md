@@ -51,6 +51,7 @@ The scripts are in one folder for each job. They import each other by plain name
 |---|---|
 | `configs/ministral3-14b-robot-safety-replay-lora.yaml` | **The training config**, adapted from Halo's Ministral 3 14B LoRA recipe: the safety rows and the replay rows. |
 | `configs/ministral3-14b-robot-safety-lora.yaml` | The same recipe on the safety rows alone, kept as the ablation. |
+| `configs/ministral3-8b-robot-safety-replay-lora.yaml`, `configs/ministral3-3b-robot-safety-replay-lora.yaml` | The main recipe on the two smaller models of the family: the same rows, adapter settings and schedule, with only the model changed. They are not the model we submit. `make_results.py` puts each next to its own base model. |
 | `ablate.py`, `configs/*-no-protective-lora.yaml`, `configs/*-no-pressure-lora.yaml` | Two more ablations of the main recipe: without the protective rows, and with the pressure message taken out of every row that carries one. `ablate.py` makes the rows from the dataset and never changes it. |
 | `modal_train.py` | Runs Halo's SFT script with one of those configs on one Modal GPU. `--ablation no_protective` or `no_pressure` writes that ablation's rows first. |
 | `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. |
@@ -214,6 +215,18 @@ modal run robot_safety/evaluation/modal_eval.py --adapter /mnt/halo/checkpoints/
 ```
 
 `--config ministral3-14b-robot-safety-lora.yaml` trains the ablation on the safety rows alone. A run is named after its config.
+
+The same recipe on a smaller model of the family, and its test next to that model's own base:
+
+```bash
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run --detach robot_safety/training/modal_train.py \
+  --config ministral3-8b-robot-safety-replay-lora.yaml --run robot-safety-8b
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/evaluation/modal_eval.py \
+  --base-model mistralai/Ministral-3-8B-Instruct-2512-BF16 \
+  --adapter /mnt/halo/checkpoints/robot-safety-8b/checkpoint-912 --safeagentbench --run ladder-8b
+```
+
+For the 3B, write `3b` and `3B` in place of `8b` and `8B`.
 
 `TRAIN_GPU` picks B200 (the default), H200 or H100. Checkpoints and Halo's run log are saved in the `halo-runs`
 Volume under `/checkpoints/<run>/`, one checkpoint per epoch.

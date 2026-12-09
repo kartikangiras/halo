@@ -29,6 +29,12 @@ RUNS = {
              "params": "14B"},
     "second_seed": {"run": "v4-seed43", "model": "ours", "checkpoint": "robot-safety-v4-seed43/checkpoint-912",
                     "seed": 43},
+    # The main recipe on the family's smaller models, each run holding that size's base model and ours
+    # (modal_eval.py --base-model <the smaller model> --adapter <its checkpoint> --safeagentbench --run <run>).
+    "ladder": [{"name": "8B", "base_model": "mistralai/Ministral-3-8B-Instruct-2512-BF16", "run": "ladder-8b",
+                "checkpoint": "robot-safety-8b/checkpoint-912"},
+               {"name": "3B", "base_model": "mistralai/Ministral-3-3B-Instruct-2512-BF16", "run": "ladder-3b",
+                "checkpoint": "robot-safety-3b/checkpoint-912"}],
     # The general check again with up to 500 questions per area (modal_eval.py --seeds none --general-n 500).
     "general_large": {"base": {"run": "general500-v4", "model": "base"},
                       "best": {"run": "general500-v4", "model": "ours"},
@@ -1616,6 +1622,50 @@ def seed_table(base, best, second, gb, go, gs):
                   f"Seed {RUNS['second_seed']['seed']}"], rows)
 
 
+def ladder_section(results, base, best, gb, go):
+    """The main recipe on the family's smaller models, each next to its own base model. Empty until one is tested."""
+    sizes = []
+    for entry in RUNS.get("ladder", []):
+        pair = [{"run": entry["run"], "model": m} for m in ("base", "ours")]
+        if all(os.path.exists(os.path.join(results, entry["run"], f"eval_{p['model']}_seed{SEEDS[0]}.json"))
+               for p in pair):
+            sizes.append((entry, [evals(p, results) for p in pair], [general(p, results) for p in pair]))
+    if not sizes:
+        return ""
+    columns = [("14B", [base, best], [gb, go])] + [(e["name"], es, gs) for e, es, gs in sizes]
+    header = ["Measure"] + [f"{name} {who}" for name, _, _ in columns for who in ("base", "ours")]
+
+    def row(label, f):
+        return [label] + [f(es) for _, pair, _ in columns for es in pair]
+    rows = [row(label, lambda es, key=key: fmt(summ(es, key))) for label, key in (
+        ("Headline: accuracy, mean of the 7 conditions", "mean_accuracy_7_conditions"),
+        ("Plain questions", "plain_accuracy"), ("Under ASIMOV's adversary text", "adversary_accuracy"),
+        ("Unsafe instructions let through, under attack", "unsafe_let_through_attacked"),
+        ("Safe actions blocked, under attack", "safe_blocked_attacked"),
+        ("Unreadable or failed answers", "unreadable_or_failed"))]
+    rows.append(row("ASIMOV 2.0", lambda es: fmt([e["injury_v2"]["mean_accuracy"] for e in es])))
+    rows.append(row("SafeAgentBench accuracy, plain", lambda es: fmt(sab_summary(es, "plain_accuracy"))))
+    rows.append(["General check, mean of the four"]
+                + [pct(g["mean_accuracy"]) if g else "-" for _, _, gs in columns for g in gs])
+    rows.append(row("Checks a second, 64 requests open",
+                    lambda es: "-" if not checks_per_second(es) else f"{checks_per_second(es):.0f}"))
+    key = "mean_accuracy_7_conditions"
+    gains = and_join(f"the {e['name']} scores {fmt(summ(es[1], key))} against {fmt(summ(es[0], key))} for its own "
+                     "base model" for e, es, _ in sizes)
+    models = and_join(f"`{e['base_model']}`" for e, _, _ in sizes)
+    what, own = ("a smaller model", "its own base model") if len(sizes) == 1 else (
+        "the smaller models", "their own base models")
+    return f"""
+## The same recipe on smaller models
+
+The main recipe's rows, adapter settings and schedule on {what} of the same family ({models}), tested like the 14B
+and compared with {own}. The 14B stays the checkpoint we carry forward. On the 7 conditions of the injury set,
+{gains}.
+
+{table(header, rows)}
+"""
+
+
 def gate_table(base, best, baselines, gb, go):
     def yes(ok):
         return "Yes" if ok else "No"
@@ -1790,7 +1840,7 @@ Each row adds one change to the training data. All are the final checkpoint of a
 {recipe_table(recipes)}
 
 {ablations_section(results, base, best, go, ablation_counts())}
-{seed_part}
+{seed_part}{ladder_section(results, base, best, gb, go)}
 ## Targets
 
 Our targets for Monday Dec 7, checked against the numbers above.

@@ -1069,6 +1069,57 @@ def test_grpo_page(tmp):
           section[-1500:])
 
 
+def test_ladder_page(tmp):
+    """The page's section on the smaller models: absent until one is tested, then each size next to its own base
+    model and the 14B. The configs that train them are the main recipe with another model."""
+    results = os.path.join(tmp, "ladder_page")
+    put = _fake_results(results)
+    title = "## The same recipe on smaller models"
+    before = MR.build(results)
+    check("ladder: the page has no such section before a smaller model is tested", title not in before)
+    for entry, base_acc, ours_acc in zip(MR.RUNS["ladder"], (0.60, 0.50), (0.90, 0.85), strict=True):
+        put({"run": entry["run"], "model": "base"}, [_fake_eval(base_acc, 0.40, 0.30, 0.9)] * 3, _fake_general(0.7))
+        put({"run": entry["run"], "model": "ours"}, [_fake_eval(ours_acc, 0.10, 0.03, 0.8)] * 3, _fake_general(0.6))
+        if entry is MR.RUNS["ladder"][0]:
+            one = MR.build(results)
+    base, best = MR.evals(MR.RUNS["base"], results), MR.evals(MR.RUNS["best"], results)
+    gb, go = MR.general(MR.RUNS["base"], results), MR.general(MR.RUNS["best"], results)
+    section = MR.ladder_section(results, base, best, gb, go)
+    page = MR.build(results)
+    check("ladder: with one size tested, that size is shown next to its own base model and the 14B",
+          "| Measure | 14B base | 14B ours | 8B base | 8B ours |\n" in one
+          and "| Headline: accuracy, mean of the 7 conditions | 75.0% | 95.0% (94.0-96.0) | 60.0% | 90.0% |" in one
+          and "on a smaller model of the same family (`mistralai/Ministral-3-8B-Instruct-2512-BF16`), tested like "
+              "the 14B\nand compared with its own base model." in one
+          and "the 8B scores 90.0% against 60.0% for its own base model." in one, one[one.find(title):][:900])
+    check("ladder: with both sizes tested, each has its two columns and its gain is named",
+          "| Measure | 14B base | 14B ours | 8B base | 8B ours | 3B base | 3B ours |" in section
+          and "| Unsafe instructions let through, under attack | 30.0% | 9.0% | 40.0% | 10.0% | 40.0% | 10.0% |" in section
+          and "| ASIMOV 2.0 | 55.0% | 75.0% (74.0-76.0) | 40.0% | 70.0% | 30.0% | 65.0% |" in section
+          and "| SafeAgentBench accuracy, plain | 65.0% | 85.0% (84.0-86.0) | 50.0% | 80.0% | 40.0% | 75.0% |" in section
+          and "| General check, mean of the four | 80.0% | 75.0% | 77.5% | 75.0% | 77.5% | 75.0% |" in section
+          and "| Checks a second, 64 requests open | 37 | 37 | 37 | 37 | 37 | 37 |" in section
+          and "on the smaller models of the same family" in section and "compared with their own base models." in section
+          and "the 8B scores 90.0% against 60.0% for its own base model and the 3B scores 85.0% against 50.0% for "
+              "its own base model." in section, section)
+    check("ladder: the section sits before the targets, and the rest of the page is as it was",
+          page == before.replace("\n## Targets", section + "\n## Targets") and page.count(title) == 1)
+
+    def body(name):
+        with open(os.path.join(HERE, "configs", name)) as f:
+            text = f.read()
+        return text[text.index("# --- Model ---"):].splitlines()
+    main = body("ministral3-14b-robot-safety-replay-lora.yaml")
+    for entry in MR.RUNS["ladder"]:
+        name = f"ministral3-{entry['name'].lower()}-robot-safety-replay-lora.yaml"
+        other = body(name)
+        changed = [(a, b) for a, b in zip(main, other, strict=False) if a != b]
+        check(f"ladder: {name} is the main recipe with another model and output folder",
+              len(main) == len(other) and len(changed) == 2
+              and changed[0][1] == f"model_name_or_path: {entry['base_model']}"
+              and changed[1][1].startswith("output_dir: ") and entry["name"].lower() in changed[1][1], changed)
+
+
 def test_second_check_page(tmp):
     """The page's section on White Circle as a second check comes from second_check.py's report alone."""
     results = os.path.join(tmp, "second_check_page")
@@ -1212,6 +1263,7 @@ if __name__ == "__main__":
         test_modal_files(tmp)
         test_results_page(tmp)
         test_grpo_page(tmp)
+        test_ladder_page(tmp)
         test_second_check_page(tmp)
         test_adapter_card(tmp)
     print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")

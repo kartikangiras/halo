@@ -10,6 +10,9 @@ From the repo root, with your Modal token set up and the dataset on the Hub:
                                                            # the main recipe again with another training seed
     ... modal run --detach robot_safety/training/modal_train.py --ablation no_protective
                                                            # the main recipe without one ingredient (ablate.py)
+    ... modal run --detach robot_safety/training/modal_train.py \
+            --config ministral3-8b-robot-safety-replay-lora.yaml --run robot-safety-8b
+                                                           # the main recipe on a smaller model of the family
 
 The job runs scripts/training/sft.py from the Halo 1.3.0 image with a config from configs/ (the main recipe,
 ministral3-14b-robot-safety-replay-lora.yaml, unless --config names another), and writes checkpoints and Halo's
