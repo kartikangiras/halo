@@ -456,9 +456,9 @@ Our targets for Monday Dec 7, checked against the numbers above.
 ## How to reproduce
 
 ```bash
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/modal_eval.py \
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/evaluation/modal_eval.py \
   --adapter /mnt/halo/checkpoints/robot-safety-v4/checkpoint-912 --safeagentbench --run v4-final
-python3 robot_safety/make_results.py
+python3 robot_safety/evaluation/make_results.py
 ```
 
 The first command tests the base model and the adapter on one vLLM server, over 3 seeds, and saves the result

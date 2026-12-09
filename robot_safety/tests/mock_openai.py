@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
 
 PROMPTS = C.load_prompts()

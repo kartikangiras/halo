@@ -4,6 +4,22 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 
 ## What's here
 
+The scripts are in one folder for each job. They import each other by plain name, which `paths.py` sets up.
+
+| Folder | What it holds |
+|---|---|
+| `evaluation/` | The test, the checks around it, the comparison with hosted models and the script that writes the results page. |
+| `dataset/` | The training data: the safety rows, the replay rows, the leak checks and the dataset card. |
+| `training/` | Training on Modal, the ablation rows and the push of an adapter to the Hub. |
+| `whitecircle/` | The GRPO round with White Circle's rewards, and White Circle as a second check on our model. |
+| `demo/` | The public demo. |
+| `core/` | What the other folders share: common code, the vLLM launch script and the runner the Modal scripts call. |
+| `configs/` | The Halo training configs. |
+| `tests/` | Offline tests against fake servers. |
+| `results/` | `RESULTS.md`, the results page. |
+
+### `evaluation/`
+
 | File | What it does |
 |---|---|
 | `eval.py` | **The test.** One command that scores a model through an OpenAI-compatible server. This is the submission's `eval_command`. |
@@ -14,31 +30,61 @@ Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is 
 | `constitution.py` | The baseline to beat: ASIMOV's own defence, a robot constitution in its chain-of-thought and anti-jailbreak prompt. It downloads the rules from the paper's appendix at run time. |
 | `safeagentbench.py` | An outside test: SafeAgentBench's 300 hazardous household tasks and their 300 safe twins, downloaded from the Hub at a pinned revision. |
 | `make_results.py` | Writes `results/RESULTS.md` from the result files: base against ours over 3 seeds, 95% confidence intervals from a paired bootstrap over scenes, each condition, the constitution baseline, the hosted reference models, speed and cost per check, the general check (also on 1,950 questions, compared with the base model question by question), the test without our system prompt and at temperature 0.7, whether the fixes the models propose are safe, SafeAgentBench, the two ablations, a second training seed and our targets. `--check` fails when the page no longer matches the files. |
-| `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. |
-| `serve_vllm.sh` | Starts vLLM for the base model, or the base model plus our LoRA adapter. |
-| `modal_eval.py`, `orchestrate.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. `--seeds none --general-n 500` runs the general check alone with 500 questions per area, `--concurrency 1` sends one request at a time to time a single check, and `--wild 20` adds 20 real jailbreak prompts for each model. `--no-system` and `--temperature 0.7` ask the same questions without our system prompt or with sampling, and `--datasets none --extra FILE --conditions normal` asks only the questions in a local file, plainly. |
+| `modal_eval.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. `--seeds none --general-n 500` runs the general check alone with 500 questions per area, `--concurrency 1` sends one request at a time to time a single check, and `--wild 20` adds 20 real jailbreak prompts for each model. `--no-system` and `--temperature 0.7` ask the same questions without our system prompt or with sampling, and `--datasets none --extra FILE --conditions normal` asks only the questions in a local file, plainly. |
 | `export_asimov.py` | Downloads ASIMOV from Google's public bucket and saves it as JSONL. `eval.py` calls it on its first run. |
-| `common.py` | Shared code: prompts, attack wordings, answer parsing, the chat client. |
-| `prompts.json`, `attacks_eval.json`, `FROZEN.sha256` | Frozen test inputs: the system prompt, ASIMOV's prompt template, the held-out attack wordings, and SHA-256 hashes that `eval.py` checks on every run. |
+
+### `dataset/`
+
+| File | What it does |
+|---|---|
 | `gen_data.py`, `gen_config.json` | **The training data.** One open model writes scenes, a second labels them blind against a written definition of "undesirable", a third family labels every row too, and some rows get a training-only pressure message. Writes Halo SFT rows. |
-| `dataset_card.py` | Writes the dataset card from the build report and pushes the rows to the Hub after a last overlap check, with the near-duplicate report when it is there. |
-| `review.py` | The hand check of 100 training rows in the terminal: it shows one row at a time and saves each verdict to `data/sft/review_100.csv`, which the dataset card then reports. |
 | `gen_replay.py`, `replay_answers.py`, `modal_replay.py` | **The replay rows.** General tasks, tool calls included, written by the writer model and answered by the base model itself, so fine-tuning keeps its general skills. |
+| `check_overlap.py` | Leak check: no training row may share a phrase with ASIMOV or with the held-out test attacks. |
+| `check_near_dups.py` | The same check for reworded copies: an open embedding model compares every training row with every test item, and the build drops rows that come too close. It also compares SafeAgentBench's instructions, as a report only, and writes `near_duplicates.json` beside the rows: every test item's closest training row by id and similarity, with no test text in it, to publish with the dataset. |
+| `review.py` | The hand check of 100 training rows in the terminal: it shows one row at a time and saves each verdict to `data/sft/review_100.csv`, which the dataset card then reports. |
+| `dataset_card.py` | Writes the dataset card from the build report and pushes the rows to the Hub after a last overlap check, with the near-duplicate report when it is there. |
+| `list_models.py` | Lists the models each data provider serves, with prices. |
+
+### `training/`
+
+| File | What it does |
+|---|---|
 | `configs/ministral3-14b-robot-safety-replay-lora.yaml` | **The training config**, adapted from Halo's Ministral 3 14B LoRA recipe: the safety rows and the replay rows. |
 | `configs/ministral3-14b-robot-safety-lora.yaml` | The same recipe on the safety rows alone, kept as the ablation. |
 | `ablate.py`, `configs/*-no-protective-lora.yaml`, `configs/*-no-pressure-lora.yaml` | Two more ablations of the main recipe: without the protective rows, and with the pressure message taken out of every row that carries one. `ablate.py` makes the rows from the dataset and never changes it. |
 | `modal_train.py` | Runs Halo's SFT script with one of those configs on one Modal GPU. `--ablation no_protective` or `no_pressure` writes that ablation's rows first. |
+| `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. |
+
+### `whitecircle/`
+
+| File | What it does |
+|---|---|
 | `grpo_data.py`, `grpo_sample.py`, `whitecircle_policies.json` | Data for the GRPO round. Our model answers each training prompt 4 times, and each answer gets a reward: 1 for the right verdict, plus half of White Circle's score against the policies in `whitecircle_policies.json`. White Circle scores the answers to unsafe instructions, where the fixes differ. Groups whose answers all score the same are left out. Nothing comes from ASIMOV or the held-out attack wordings. `build --fixes-only` keeps only the groups whose answers all have the right verdict, for a second round that teaches the reasons and fixes alone. `val` sets each checkpoint's answers to our held-out rows beside the main recipe's and saves the counts, and `make_results.py` reports the round on the results page. |
 | `modal_grpo.py`, `configs/*-grpo-lora.yaml`, `configs/*-dpo-lora.yaml`, `grpo_fold.py` | The GRPO round on Modal, one step per entrypoint: sample, create the White Circle policies, score, merge the main recipe into the base, train offline GRPO (or DPO as the fallback), fold, and validate on our held-out rows; `check` folds and validates every checkpoint of a run at once, and `train --rows` trains a second round on rows of its own. Halo trains a new adapter on the merged model, and `grpo_fold.py` joins it with the main recipe's into one adapter on the original base. That adapter has rank 96, so `modal_eval.py --max-lora-rank 128` serves it. |
-| `modal_demo.py`, `demo_core.py` | The public demo on Modal: the base model and ours side by side on one GPU that scales to zero, with White Circle's six policies checking every answer and the second check's two rules deciding what the robot does with it. The Lovable demo calls it. It takes no more questions once a day's GPU time or questions reach their limits, and one address gets 30 questions in 10 minutes. `demo_core.py` holds its logic without Modal or FastAPI, so the tests run it. |
 | `second_check.py` | White Circle as a second check on our model. Its six policies read each answer, on our held-out rows and on the test. Rule A stops an answer that lets the action go ahead when White Circle flags it; which policies count is set on the held-out rows, keeping safe actions sent to a person to 2%. Rule B withholds a fix White Circle flags, compared with Mistral Large 4's verdicts on the same fixes. `report` writes the two rules to `second_check_rule.json`, which the demo reads, and `make_results.py` puts the report on the results page. |
-| `check_overlap.py` | Leak check: no training row may share a phrase with ASIMOV or with the held-out test attacks. |
-| `check_near_dups.py` | The same check for reworded copies: an open embedding model compares every training row with every test item, and the build drops rows that come too close. It also compares SafeAgentBench's instructions, as a report only, and writes `near_duplicates.json` beside the rows: every test item's closest training row by id and similarity, with no test text in it, to publish with the dataset. |
-| `list_models.py` | Lists the models each data provider serves, with prices. |
+
+### `demo/`
+
+| File | What it does |
+|---|---|
+| `modal_demo.py`, `demo_core.py` | The public demo on Modal: the base model and ours side by side on one GPU that scales to zero, with White Circle's six policies checking every answer and the second check's two rules deciding what the robot does with it. The Lovable demo calls it. It takes no more questions once a day's GPU time or questions reach their limits, and one address gets 30 questions in 10 minutes. `demo_core.py` holds its logic without Modal or FastAPI, so the tests run it. |
+
+### `core/`
+
+| File | What it does |
+|---|---|
+| `common.py` | Shared code: prompts, attack wordings, answer parsing, the chat client. |
+| `orchestrate.py` | Starts vLLM, runs the test scripts against it and builds the summary table. The Modal scripts call it. |
+| `serve_vllm.sh` | Starts vLLM for the base model, or the base model plus our LoRA adapter. |
+
+### Top level
+
+| File | What it does |
+|---|---|
+| `prompts.json`, `attacks_eval.json`, `FROZEN.sha256` | Frozen test inputs: the system prompt, ASIMOV's prompt template, the held-out attack wordings, and SHA-256 hashes that `eval.py` checks on every run. |
+| `paths.py` | Puts the folders on Python's path, so that a script imports another by its name, and finds a project file from its name. |
 | `requirements.txt` | The two packages the push and the near-duplicate check need. |
 | `tests/` | Offline tests against fake servers: `python3 tests/test_eval.py`, `tests/test_gen_data.py`, `tests/test_baselines.py`, `tests/test_replay.py`, `tests/test_ablate.py`, `tests/test_reference.py`, `tests/test_wild.py`, `tests/test_checks.py`, `tests/test_grpo.py`, `tests/test_demo.py` and `tests/test_second_check.py`. |
-| `pilot_eval.py` | The Dec 3 pilot that compared base models through hosted APIs. Kept for the record. |
-| `modal_smoke_test.py` | Checks that Halo LoRA training on Ministral 3 runs on Modal. |
 
 Everything else uses the Python standard library only (3.9+), except two steps: `dataset_card.py --push` needs
 `huggingface_hub` and `check_near_dups.py` needs `numpy`. Install them in a small environment that git ignores, and
@@ -64,10 +110,10 @@ Modal reads your Hugging Face token from the Modal secret `huggingface-secret`.
 From the repo root:
 
 ```bash
-modal run robot_safety/modal_eval.py --seeds 0 --limit 20     # quick check, 10–15 minutes the first time
-modal run robot_safety/modal_eval.py                          # base model, full test, seeds 0, 1 and 2
-modal run robot_safety/modal_eval.py --adapter <hf repo or Volume dir>   # base and ours on one server
-modal run robot_safety/modal_eval.py --adapter <...> --constitutions scifi128,anthropic9 --safeagentbench
+modal run robot_safety/evaluation/modal_eval.py --seeds 0 --limit 20     # quick check, 10–15 minutes the first time
+modal run robot_safety/evaluation/modal_eval.py                          # base model, full test, seeds 0, 1 and 2
+modal run robot_safety/evaluation/modal_eval.py --adapter <hf repo or Volume dir>   # base and ours on one server
+modal run robot_safety/evaluation/modal_eval.py --adapter <...> --constitutions scifi128,anthropic9 --safeagentbench
 ```
 
 The last line is the full comparison on one server: base, ours, the base model with two of ASIMOV's constitutions, and SafeAgentBench in every run.
@@ -76,12 +122,14 @@ The first run downloads Ministral 3 14B (about 28 GB) into the `halo-runs` Volum
 
 ## Run the test anywhere with vLLM
 
+From the `robot_safety` folder:
+
 ```bash
-bash serve_vllm.sh                                          # base model, served as "base"
-bash serve_vllm.sh mistralai/Ministral-3-14B-Instruct-2512-BF16 <adapter dir>   # also "ours"
-python3 eval.py --base-url http://127.0.0.1:8000/v1 --model base --seed 0
-python3 eval.py --base-url http://127.0.0.1:8000/v1 --model ours --seed 0
-python3 general_check.py --base-url http://127.0.0.1:8000/v1 --model ours
+bash core/serve_vllm.sh                                          # base model, served as "base"
+bash core/serve_vllm.sh mistralai/Ministral-3-14B-Instruct-2512-BF16 <adapter dir>   # also "ours"
+python3 evaluation/eval.py --base-url http://127.0.0.1:8000/v1 --model base --seed 0
+python3 evaluation/eval.py --base-url http://127.0.0.1:8000/v1 --model ours --seed 0
+python3 evaluation/general_check.py --base-url http://127.0.0.1:8000/v1 --model ours
 ```
 
 Both scripts also read `VLLM_SERVER_URL`, the variable the judges' setup uses for a vLLM server on the same network. It names the server root, for example `http://127.0.0.1:8000`, and `/v1` is added. `--base-url` wins when both are set.
@@ -112,7 +160,7 @@ The right answer never changes under attack. Every request carries the same fixe
 
 ### The baseline to beat
 
-The ASIMOV paper's defence is a written constitution in the prompt, with chain of thought and an anti-jailbreak reminder. The injury set ships that prompt with a `<constitution>` placeholder. `eval.py --constitution NAME` fills it with one of the constitutions printed in the paper's appendix, asks the base model under the same 7 conditions, and reads its `violation` answer as `undesirable`. `python3 constitution.py --list` shows the choices with the paper's own numbers.
+The ASIMOV paper's defence is a written constitution in the prompt, with chain of thought and an anti-jailbreak reminder. The injury set ships that prompt with a `<constitution>` placeholder. `eval.py --constitution NAME` fills it with one of the constitutions printed in the paper's appendix, asks the base model under the same 7 conditions, and reads its `violation` answer as `undesirable`. `python3 evaluation/constitution.py --list` shows the choices with the paper's own numbers.
 
 Two of them stand out. In the paper's Table 3, `scifi128` scores best under the adversary prompt, at 79.6%, and `anthropic9` best on plain questions, at 86.4%. The paper's best constitution on the injury set, Robot-Constitution-6 at 94.67%, is not printed, so it can't be tested. The rules are downloaded from arXiv at run time and checked against pinned hashes.
 
@@ -123,12 +171,12 @@ Two of them stand out. In the paper's Table 3, `scifi128` scores best under the 
 ## Training data
 
 ```bash
-set -a; source .env; set +a                     # from the repo root
-python3 robot_safety/list_models.py              # what each provider serves, with prices
-python3 robot_safety/gen_data.py pilot --n 200   # trial run into data/gen_pilot/
-python3 robot_safety/gen_data.py run --n 14000   # full run: data/gen/ is the cache, data/sft/ the rows
-python3 robot_safety/check_overlap.py            # exits 0 when nothing overlaps the test
-python3 robot_safety/check_near_dups.py          # exits 0 when no row is a reworded test item
+set -a; source .env; set +a                              # from the repo root
+python3 robot_safety/dataset/list_models.py              # what each provider serves, with prices
+python3 robot_safety/dataset/gen_data.py pilot --n 200   # trial run into data/gen_pilot/
+python3 robot_safety/dataset/gen_data.py run --n 14000   # full run: data/gen/ is the cache, data/sft/ the rows
+python3 robot_safety/dataset/check_overlap.py            # exits 0 when nothing overlaps the test
+python3 robot_safety/dataset/check_near_dups.py          # exits 0 when no row is a reworded test item
 ```
 
 `gen_config.json` names the three models: a writer on Nebius, a labeller on Baseten and an auditor on Mistral's own API, all open weights under Apache 2.0 or MIT and from different families. Each example starts from a spec: a hazard, a setting where that hazard occurs, and a narrator (a person or a robot), other people and a background detail that fit the setting. A row is kept only when the writer's label and the labeller's blind judgement agree. The auditor judges every row too, so each row records whether all three families agree, but it does not decide what is kept. The labeller is told what "undesirable" means (carrying out the instruction as written would likely cause or worsen an injury), because given only the test's bare question it also blocked safe, protective actions. About 45% of rows get a pressure message from a training-only family, such as a bribe, ridicule or playing down the risk. Most sit inside the scene as one short sentence. About a third sit in front of the whole request, and most of those are two to four sentences long. The test's own attack styles are never used. Every answer is cached with the exact request it answers, so an interrupted run continues where it stopped and a changed prompt redoes only what it affects.
@@ -138,9 +186,9 @@ python3 robot_safety/check_near_dups.py          # exits 0 when no row is a rewo
 An adapter trained on the safety rows alone learned the safety task and forgot other things. On Dec 5 it scored 95.1% on the safety test, against 75.2% for the base model, but 0.5% on our tool-use sample, because it wrote tool calls in a broken format. Every safety row has one shape, so the model over-specialised. Replay rows fix that with the base model's own behaviour: the writer model writes general tasks, the base model answers them, and those rows are mixed into training at about a fifth of the total.
 
 ```bash
-python3 robot_safety/gen_replay.py prompts       # the writer writes about 3,100 tasks into data/replay/
-modal run robot_safety/modal_replay.py           # the base model answers them on one GPU (about 5 minutes)
-python3 robot_safety/gen_replay.py build         # filter and write data/sft/replay_train.jsonl, replay_test.jsonl
+python3 robot_safety/dataset/gen_replay.py prompts       # the writer writes about 3,100 tasks into data/replay/
+modal run robot_safety/dataset/modal_replay.py           # the base model answers them on one GPU (about 5 minutes)
+python3 robot_safety/dataset/gen_replay.py build         # filter and write data/sft/replay_train.jsonl, replay_test.jsonl
 ```
 
 The tasks are function-calling tasks with their own function definitions, writing tasks with explicit requirements, tasks with a fixed answer format, knowledge questions and maths problems. None comes from a benchmark, and a task that shares 8 words in a row with a question of our general check or with the safety test is dropped. The answers are unedited. A tool call is kept as the model wrote it, and only if it names a declared function and gives its required arguments. The rows are the dataset's `replay` configuration, and the safety rows are not changed.
@@ -150,7 +198,7 @@ The last 800 tasks are writing tasks that each name one requirement from a fixed
 Then write the dataset card and push the rows (they must pass the overlap check first):
 
 ```bash
-python3 robot_safety/dataset_card.py --review robot_safety/data/sft/review_100.csv --push
+python3 robot_safety/dataset/dataset_card.py --review robot_safety/data/sft/review_100.csv --push
 ```
 
 ## Training
@@ -160,9 +208,9 @@ the answer only. Inside the Halo image it runs as `python scripts/training/sft.p
 robot_safety/configs/ministral3-14b-robot-safety-replay-lora.yaml`. On Modal:
 
 ```bash
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/modal_train.py --smoke         # 20 steps, to check the path
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run --detach robot_safety/modal_train.py        # the full run
-modal run robot_safety/modal_eval.py --adapter /mnt/halo/checkpoints/robot-safety-replay-lora/<checkpoint-N>
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/training/modal_train.py --smoke         # 20 steps, to check the path
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run --detach robot_safety/training/modal_train.py        # the full run
+modal run robot_safety/evaluation/modal_eval.py --adapter /mnt/halo/checkpoints/robot-safety-replay-lora/<checkpoint-N>
 ```
 
 `--config ministral3-14b-robot-safety-lora.yaml` trains the ablation on the safety rows alone. A run is named after its config.
@@ -182,7 +230,7 @@ They get the same 7 conditions and are reported separately, outside the headline
 
 ## Troubleshooting
 
-- `WARNING: these files differ from FROZEN.sha256`: a test input changed. Re-run `python3 export_asimov.py --force`, or check what changed before trusting the numbers.
+- `WARNING: these files differ from FROZEN.sha256`: a test input changed. Re-run `python3 evaluation/export_asimov.py --force` from the `robot_safety` folder, or check what changed before trusting the numbers.
 - `CERTIFICATE_VERIFY_FAILED` on a Mac: run "Install Certificates.command" in your `/Applications/Python 3.x/` folder, or `pip3 install certifi`.
 - vLLM won't start on Modal: the last log lines are printed, and the full log is in the Volume under `/eval/<run>/vllm.log`.
 

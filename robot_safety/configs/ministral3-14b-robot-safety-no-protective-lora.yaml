@@ -3,10 +3,10 @@
 # from a folder that ablate.py writes: the dataset's rows with the kind "protective" left out. That is 8,184 of the
 # 11,776 training rows, 68% of them labelled unsafe where the full set has 47%.
 # Write the folder, then launch in the Halo image:
-#   python robot_safety/ablate.py --name no_protective --hub kartikangiras/robot-safety-sft \
+#   python robot_safety/training/ablate.py --name no_protective --hub kartikangiras/robot-safety-sft \
 #     --save /mnt/halo/ablations/no_protective
 #   python scripts/training/sft.py robot_safety/configs/ministral3-14b-robot-safety-no-protective-lora.yaml
-# On Modal, one command does both: modal run --detach robot_safety/modal_train.py --ablation no_protective
+# On Modal, one command does both: modal run --detach robot_safety/training/modal_train.py --ablation no_protective
 
 # --- Model ---
 model_name_or_path: mistralai/Ministral-3-14B-Instruct-2512-BF16

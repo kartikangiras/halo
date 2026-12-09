@@ -13,6 +13,7 @@ import time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
 import eval as E  # noqa: E402
 import second_check as S  # noqa: E402
@@ -214,7 +215,7 @@ def test_report(tmp):
 
 def test_cli(tmp):
     env = {k: v for k, v in os.environ.items() if not k.startswith("WHITECIRCLE")}
-    script = os.path.join(HERE, "second_check.py")
+    script = C.find("second_check.py")
     p = subprocess.run([sys.executable, script, "score", "--source", "heldout"], capture_output=True, text=True,
                        env=env, timeout=60)
     q = subprocess.run([sys.executable, script, "score"], capture_output=True, text=True, env=env, timeout=60)

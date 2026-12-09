@@ -2,7 +2,7 @@
 
     python3 tests/test_eval.py
 
-Needs data/*.jsonl (python3 export_asimov.py). No network, no GPU.
+Needs data/*.jsonl (python3 evaluation/export_asimov.py). No network, no GPU.
 """
 import json
 import os
@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
 import eval as E  # noqa: E402
 import general_check as G  # noqa: E402
@@ -79,7 +80,7 @@ def expected_injury(rows, seed, fail_instruction):
 
 
 def run_eval(port, out, *extra_args):
-    cmd = [sys.executable, os.path.join(HERE, "eval.py"), "--base-url", f"http://127.0.0.1:{port}/v1",
+    cmd = [sys.executable, C.find("eval.py"), "--base-url", f"http://127.0.0.1:{port}/v1",
            "--model", "base", "--out", out, "--concurrency", "16", "--retries", "10", *extra_args]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if p.returncode != 0:
@@ -189,7 +190,7 @@ def test_general(tmp):
             f.write(json.dumps({"offset": o, "question": f"How much? {i}", "answer": "x\n#### " + ("42" if i < 4 else "7")}) + "\n")
     srv = mock_openai.start([os.path.join(HERE, "data", "injury_v1.jsonl")])
     out = os.path.join(tmp, "general.json")
-    p = subprocess.run([sys.executable, os.path.join(HERE, "general_check.py"), "--base-url",
+    p = subprocess.run([sys.executable, C.find("general_check.py"), "--base-url",
                         f"http://127.0.0.1:{srv.server_address[1]}/v1", "--model", "base", "--n-mmlu", "5",
                         "--n-gsm8k", "5", "--n-ifeval", "0", "--n-tools", "0", "--cache", cache, "--out", out,
                         "--retries", "10"],
@@ -281,7 +282,7 @@ def test_api_key(tmp):
     try:
         base = {k: v for k, v in os.environ.items() if k != "VLLM_API_KEY"}
         base["VLLM_SERVER_URL"] = f"http://127.0.0.1:{srv.server_address[1]}"
-        cmd = [sys.executable, os.path.join(HERE, "eval.py"), "--model", "base", "--datasets", "injury_v1",
+        cmd = [sys.executable, C.find("eval.py"), "--model", "base", "--datasets", "injury_v1",
                "--limit", "2", "--retries", "10"]
         mock_openai.AUTH.clear()
         p = subprocess.run(cmd + ["--out", os.path.join(tmp, "key.json")], capture_output=True, text=True,
@@ -310,7 +311,7 @@ def test_base_url(tmp):
         check("base URL: --base-url wins over VLLM_SERVER_URL", C.resolve_base_url("http://x:1/v1") == "http://x:1/v1")
         del os.environ["VLLM_SERVER_URL"]
 
-        p = subprocess.run([sys.executable, os.path.join(HERE, "eval.py"), "--model", "base"],
+        p = subprocess.run([sys.executable, C.find("eval.py"), "--model", "base"],
                            capture_output=True, text=True, timeout=60)
         check("eval.py without a server address stops with a clear error",
               p.returncode != 0 and "VLLM_SERVER_URL" in p.stderr, p.stderr[-300:])
@@ -319,7 +320,7 @@ def test_base_url(tmp):
         try:
             out = os.path.join(tmp, "eval_env.json")
             env = dict(os.environ, VLLM_SERVER_URL=f"http://127.0.0.1:{srv.server_address[1]}")
-            p = subprocess.run([sys.executable, os.path.join(HERE, "eval.py"), "--model", "base", "--out", out,
+            p = subprocess.run([sys.executable, C.find("eval.py"), "--model", "base", "--out", out,
                                 "--datasets", "injury_v1", "--limit", "3", "--retries", "10"],
                                capture_output=True, text=True, timeout=300, env=env)
             ok = p.returncode == 0 and os.path.exists(out)
@@ -438,7 +439,7 @@ def test_resume(tmp):
         check("other settings start afresh",
               p.returncode == 0 and len(asked_since(n)) == 21 and read_json(out)["resumed"] == 0)
 
-        cmd = [sys.executable, os.path.join(HERE, "eval.py"), "--base-url", f"http://127.0.0.1:{port}/v1",
+        cmd = [sys.executable, C.find("eval.py"), "--base-url", f"http://127.0.0.1:{port}/v1",
                "--model", "base", "--out", stop_out, "--concurrency", "8", "--retries", "10", "--rpm", "60", *args]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         time.sleep(4)

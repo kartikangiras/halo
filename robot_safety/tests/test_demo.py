@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
 import demo_core as D  # noqa: E402
 
@@ -335,7 +336,7 @@ def test_routes(url):
 
 
 def test_modal_demo():
-    src = open(os.path.join(HERE, "modal_demo.py")).read()
+    src = open(C.find("modal_demo.py")).read()
     tree = ast.parse(src)
     settings = next(n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
                     and any(getattr(t, "id", "") == "SETTINGS" for t in n.targets))
@@ -348,10 +349,10 @@ def test_modal_demo():
           src.count('modal.Secret.from_name("whitecircle-secret")') == 1 and "WHITECIRCLE_API_KEY=" not in
           src.replace('WHITECIRCLE_API_KEY="$WHITECIRCLE_API_KEY"', ""))
     rule = D.load_rule()
-    with open(os.path.join(HERE, "whitecircle_policies.json")) as f:
+    with open(C.find("whitecircle_policies.json")) as f:
         ours = {p["name"] for policies in json.load(f).values() for p in policies}
     check("modal_demo: the second check's rules are shipped with it, and every policy they name is one of ours",
-          '"second_check_rule.json"' in src and rule is not None and rule["rule_b"]
+          '"whitecircle/second_check_rule.json"' in src and rule is not None and rule["rule_b"]
           and set(rule["rule_a"] + rule["rule_b"]) <= ours, rule)
 
 

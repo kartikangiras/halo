@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
 import dataset_card as D  # noqa: E402
 import gen_data as G  # noqa: E402
@@ -193,7 +194,7 @@ def test_pipeline(tmp):
     out_dir, sft_dir, cache = os.path.join(tmp, "replay"), os.path.join(tmp, "sft"), os.path.join(tmp, "general")
     write_general_cache(cache)
     env = dict(os.environ, MOCK_KEY="x")
-    base = [sys.executable, os.path.join(HERE, "gen_replay.py")]
+    base = [sys.executable, C.find("gen_replay.py")]
     common = ["--n", "60", "--config", cfg_path, "--out-dir", out_dir, "--sft-dir", sft_dir, "--general-cache", cache]
     try:
         p = subprocess.run(base + ["prompts"] + common, capture_output=True, text=True, timeout=300, env=env)
@@ -209,7 +210,7 @@ def test_pipeline(tmp):
         check("prompts: a second run asks the writer nothing", STATE["writer"] == 60, STATE["writer"])
 
         answers = os.path.join(out_dir, "answers.jsonl")
-        ask = [sys.executable, os.path.join(HERE, "replay_answers.py"), "--base-url", f"http://127.0.0.1:{port}/v1",
+        ask = [sys.executable, C.find("replay_answers.py"), "--base-url", f"http://127.0.0.1:{port}/v1",
                "--served-as", "mock/base", "--prompts", os.path.join(out_dir, "prompts.jsonl"), "--out", answers,
                "--concurrency", "4"]
         p = subprocess.run(ask, capture_output=True, text=True, timeout=300)

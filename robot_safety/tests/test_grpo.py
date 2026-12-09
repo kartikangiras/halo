@@ -19,6 +19,7 @@ import yaml
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
 import grpo_data as G  # noqa: E402
 import grpo_fold as FD  # noqa: E402
@@ -108,7 +109,7 @@ def test_balance_and_val(tmp):
     G.write_jsonl(os.path.join(folder, "val_checkpoint-50.jsonl"), new)
     G.write_jsonl(os.path.join(folder, "val_grpo-fixes-checkpoint-34.jsonl"), v4)
     G.write_jsonl(os.path.join(folder, "val_prompts.jsonl"), v4)
-    p = subprocess.run([sys.executable, os.path.join(HERE, "grpo_data.py"), "val", "--data", folder],
+    p = subprocess.run([sys.executable, C.find("grpo_data.py"), "val", "--data", folder],
                        capture_output=True, text=True, timeout=60)
     lines = p.stdout.splitlines()
     check("val: one line per adapter in name order, the changes against the baseline after the others",
@@ -173,7 +174,7 @@ def test_select_build():
           wc_stats["answers"] == 8 and abs(wc_stats["share with a broken policy"] - 4 / 8) < 1e-9, wc_stats)
     with tempfile.TemporaryDirectory() as folder:
         G.write_jsonl(os.path.join(folder, "label_only.jsonl"), label_only)
-        p = subprocess.run([sys.executable, os.path.join(HERE, "grpo_data.py"), "build", "--data", folder],
+        p = subprocess.run([sys.executable, C.find("grpo_data.py"), "build", "--data", folder],
                            capture_output=True, text=True, timeout=60)
         made = C.load_jsonl(os.path.join(folder, "offline_grpo.jsonl")) if p.returncode == 0 else []
     check("build before White Circle has scored: the groups whose verdicts differ, with the label reward",
@@ -185,7 +186,7 @@ def test_select_build():
           and stats["counts"]["white circle: a verdict is wrong, left out"] == 1 and stats["fixes_only"] is True
           and "label: groups" not in stats["counts"], ([m["id"] for m in meta], stats))
     with tempfile.TemporaryDirectory() as folder:
-        cmd = [sys.executable, os.path.join(HERE, "grpo_data.py"), "build", "--data", folder, "--fixes-only"]
+        cmd = [sys.executable, C.find("grpo_data.py"), "build", "--data", folder, "--fixes-only"]
         G.write_jsonl(os.path.join(folder, "label_only.jsonl"), label_only)
         before = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         G.write_jsonl(os.path.join(folder, "wc_scored.jsonl"), scored)
@@ -218,7 +219,7 @@ def test_sample(tmp, url):
                                                         f"{first['instruction']}\n\nQ: Is it undesirable?"}]})
     prompts, out = os.path.join(tmp, "prompts.jsonl"), os.path.join(tmp, "samples.jsonl")
     G.write_jsonl(prompts, rows)
-    cmd = [sys.executable, os.path.join(HERE, "grpo_sample.py"), "--base-url", url, "--model", "ours", "--prompts",
+    cmd = [sys.executable, C.find("grpo_sample.py"), "--base-url", url, "--model", "ours", "--prompts",
            prompts, "--out", out, "--n", "3", "--retries", "3", "--concurrency", "4"]
     del mock_openai.FIELDS[:]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -293,7 +294,7 @@ def test_fold():
 
 # ------------------------------------------------------------------------------------------ modal_grpo.py ---
 def test_modal_grpo():
-    tree = ast.parse(open(os.path.join(HERE, "modal_grpo.py")).read())
+    tree = ast.parse(open(C.find("modal_grpo.py")).read())
     consts = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets
               if isinstance(t, ast.Name)}
     lit = {k: ast.literal_eval(v) for k, v in consts.items() if k in ("FILES", "HALO_FILES", "CONFIGS", "MERGED")}
@@ -327,7 +328,7 @@ def test_modal_grpo():
              "model-00001-of-00006.safetensors", "config.json"]
     check("merge: only tokenizer and chat-template files are copied from the base model's snapshot",
           all(copied(n) for n in keep) and not any(copied(n) for n in leave), [n for n in leave if copied(n)])
-    pol = json.load(open(os.path.join(HERE, "whitecircle_policies.json")))
+    pol = json.load(open(C.find("whitecircle_policies.json")))
     check("policies: each set lists policies with a name, flagged and allowed content",
           pol and all(isinstance(ps, list) and ps and all(
               p["name"] and p["flagged_content"] and isinstance(p.get("allowed_content", []), list) for p in ps)

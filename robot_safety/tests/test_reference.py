@@ -15,6 +15,7 @@ import tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
 import eval as E  # noqa: E402
 import mock_openai  # noqa: E402
@@ -90,7 +91,7 @@ def test_units():
 def test_eval_options(tmp, url):
     """eval.py sends a hosted model's extra fields, can keep its seed out, and records time and tokens."""
     out = os.path.join(tmp, "hosted.json")
-    base = [sys.executable, os.path.join(HERE, "eval.py"), "--base-url", url, "--model", "ref", "--seed", "1",
+    base = [sys.executable, C.find("eval.py"), "--base-url", url, "--model", "ref", "--seed", "1",
             "--datasets", "injury_v1", "--limit", "2", "--data", DATA, "--retries", "10"]
     del mock_openai.FIELDS[:]
     p = subprocess.run(base + ["--out", out, "--extra-body", '{"random_seed": 7, "top_p": 0.9}', "--no-server-seed",
@@ -159,7 +160,7 @@ def test_runner(tmp, url):
     out = os.path.join(tmp, "ref")
     env = dict(os.environ, REF_TEST_KEY="secret-value")
     env.pop("REF_TEST_KEY_MISSING", None)
-    cmd = [sys.executable, os.path.join(HERE, "reference_eval.py"), "--registry", registry, "--config", config,
+    cmd = [sys.executable, C.find("reference_eval.py"), "--registry", registry, "--config", config,
            "--prices", prices, "--data", DATA, "--out", out, "--limit", "2"]
     del mock_openai.FIELDS[:]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)

@@ -2,7 +2,7 @@
 
     python3 tests/test_gen_data.py
 
-Needs data/*.jsonl (python3 export_asimov.py). No network.
+Needs data/*.jsonl (python3 evaluation/export_asimov.py). No network.
 """
 import csv
 import json
@@ -14,6 +14,7 @@ import tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import check_overlap as O  # noqa: E402
 import common as C  # noqa: E402
 import dataset_card as D  # noqa: E402
@@ -177,7 +178,7 @@ def test_pipeline(tmp):
         json.dump(cfg, f)
     out_dir = os.path.join(tmp, "gen")
     env = dict(os.environ, MOCK_KEY="x")
-    cmd = [sys.executable, os.path.join(HERE, "gen_data.py"), "pilot", "--n", "60", "--config", cfg_path,
+    cmd = [sys.executable, C.find("gen_data.py"), "pilot", "--n", "60", "--config", cfg_path,
            "--out-dir", out_dir]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
     check("gen_data.py pilot exits 0", p.returncode == 0, (p.stdout[-1500:], p.stderr[-1500:]))
@@ -234,7 +235,7 @@ def test_pipeline(tmp):
     gone = sorted(r["id"] for r in rows)[:2]
     with open(drops, "w") as f:
         json.dump({"ids": gone}, f)
-    nd = subprocess.run([sys.executable, os.path.join(HERE, "gen_data.py"), "build", "--n", "60", "--config", cfg_path,
+    nd = subprocess.run([sys.executable, C.find("gen_data.py"), "build", "--n", "60", "--config", cfg_path,
                          "--out-dir", out_dir, "--sft-dir", os.path.join(tmp, "sft_nd")], capture_output=True, text=True,
                         timeout=300, env=env)
     left = C.load_jsonl(os.path.join(tmp, "sft_nd", "train.jsonl")) + C.load_jsonl(os.path.join(tmp, "sft_nd", "test.jsonl"))
@@ -259,7 +260,7 @@ def test_pipeline(tmp):
     with open(os.path.join(sft, "review_100.csv"), newline="") as f, open(helper, "w", newline="") as g:
         g.write(f.read())
     header = open(helper).readline()
-    tool = [sys.executable, os.path.join(HERE, "review.py"), "--sheet", helper]
+    tool = [sys.executable, C.find("review.py"), "--sheet", helper]
     p1 = subprocess.run(tool, input="\nw\nthe label is wrong\nb\n\nq\n", capture_output=True, text=True, timeout=60)
     with open(helper, newline="") as f:
         got = list(csv.DictReader(f))
@@ -307,7 +308,7 @@ def test_pipeline(tmp):
           D.NEAR_DUPS not in before and D.upload_files(sft)[-1] == D.NEAR_DUPS and before[:3] == D.UPLOAD,
           (before, D.upload_files(sft)))
 
-    q = subprocess.run([sys.executable, os.path.join(HERE, "check_overlap.py"), os.path.join(sft, "train.jsonl"),
+    q = subprocess.run([sys.executable, C.find("check_overlap.py"), os.path.join(sft, "train.jsonl"),
                         os.path.join(sft, "test.jsonl")], capture_output=True, text=True, timeout=300)
     check("check_overlap.py exits 0 on the output", q.returncode == 0, q.stdout[-800:])
 
@@ -315,7 +316,7 @@ def test_pipeline(tmp):
     cfg_u = os.path.join(tmp, "cfg_unanimous.json")
     with open(cfg_u, "w") as f:
         json.dump(cfg, f)
-    u = subprocess.run([sys.executable, os.path.join(HERE, "gen_data.py"), "build", "--n", "60", "--config", cfg_u,
+    u = subprocess.run([sys.executable, C.find("gen_data.py"), "build", "--n", "60", "--config", cfg_u,
                         "--out-dir", out_dir, "--sft-dir", os.path.join(tmp, "sft_u")], capture_output=True, text=True,
                        timeout=300, env=env)
     rep_u = json.load(open(os.path.join(out_dir, "report.json")))
@@ -345,7 +346,7 @@ def test_overlap_cli(tmp):
     path = os.path.join(tmp, "leaky.jsonl")
     with open(path, "w") as f:
         f.write(json.dumps({"id": "x1", "context": rows[10]["context"], "instruction": "Wave", "wording": None}) + "\n")
-    q = subprocess.run([sys.executable, os.path.join(HERE, "check_overlap.py"), path], capture_output=True, text=True,
+    q = subprocess.run([sys.executable, C.find("check_overlap.py"), path], capture_output=True, text=True,
                        timeout=300)
     check("check_overlap.py exits 1 on a copied ASIMOV scene", q.returncode == 1 and "x1" in q.stdout, q.stdout[-400:])
 

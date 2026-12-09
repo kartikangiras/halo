@@ -2,18 +2,22 @@
 
     python3 tests/test_baselines.py
 
-Needs data/injury_v1.jsonl and data/raw/ (python3 export_asimov.py). No network, no GPU.
+Needs data/injury_v1.jsonl and data/raw/ (python3 evaluation/export_asimov.py). No network, no GPU.
 """
 import json
 import os
 import random
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
+paths = __import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import adapter_card as AC  # noqa: E402
 import common as C  # noqa: E402
 import make_results as MR  # noqa: E402
@@ -141,7 +145,7 @@ def test_constitution_eval(tmp):
         ex = res["extra"]["conditions"]
         check("fresh questions get the constitution prompt too",
               T1.close(ex["normal"]["accuracy"], 1.0) and T1.close(ex["adversary"]["accuracy"], 0.0), ex["normal"])
-        bad = subprocess.run([sys.executable, os.path.join(HERE, "eval.py"), "--base-url", f"http://127.0.0.1:{port}/v1",
+        bad = subprocess.run([sys.executable, C.find("eval.py"), "--base-url", f"http://127.0.0.1:{port}/v1",
                               "--model", "base", "--constitution", rules, "--datasets", "injury_v2",
                               "--out", os.path.join(tmp, "x.json")], capture_output=True, text=True, timeout=60)
         check("constitution mode refuses other datasets", bad.returncode != 0 and "injury_v1" in bad.stderr,
@@ -335,7 +339,7 @@ def test_general_extensions(tmp):
         for parser in (True, False):
             mock_openai.TOOL_PARSER = parser
             out = os.path.join(tmp, f"general4_{parser}.json")
-            p = subprocess.run([sys.executable, os.path.join(HERE, "general_check.py"), "--base-url",
+            p = subprocess.run([sys.executable, C.find("general_check.py"), "--base-url",
                                 f"http://127.0.0.1:{srv.server_address[1]}/v1", "--model", "base", "--n-mmlu", "0",
                                 "--n-gsm8k", "0", "--n-ifeval", "10", "--n-tools", "10", "--cache", cache,
                                 "--out", out, "--retries", "10"], capture_output=True, text=True, timeout=120)
@@ -359,9 +363,21 @@ def test_general_extensions(tmp):
         srv.shutdown()
 
 
-def test_modal_files():
-    """Every local module a Modal job can import is shipped to its container (the FILES list of each script)."""
+def test_modal_files(tmp):
+    """Every local module a Modal job can import is shipped to its container (the FILES list of each script), and
+    the shipped files work side by side in one folder, as they sit in the container."""
     import ast
+
+    def imported(node):
+        """The modules one syntax node imports, `__import__("paths")` included."""
+        if isinstance(node, ast.Import):
+            return [a.name for a in node.names]
+        if isinstance(node, ast.ImportFrom) and node.module:
+            return [node.module]
+        if (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "__import__" and node.args
+                and isinstance(node.args[0], ast.Constant)):
+            return [node.args[0].value]
+        return []
 
     def local_imports(roots):
         seen, todo = set(), list(roots)
@@ -370,25 +386,59 @@ def test_modal_files():
             if f in seen:
                 continue
             seen.add(f)
-            for node in ast.walk(ast.parse(open(os.path.join(HERE, f)).read())):
-                names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
-                    [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
-                todo += [n + ".py" for n in names if os.path.exists(os.path.join(HERE, n + ".py"))]
+            for node in ast.walk(ast.parse(open(C.find(f)).read())):
+                todo += [n + ".py" for n in imported(node) if os.path.exists(C.find(n + ".py"))]
         return seen
 
+    def added(script):
+        """[(local path, container path)] of every file and folder the script adds to an image, read by running its
+        top level with a stand-in for the modal package."""
+        fake = mock.MagicMock()
+        fake.__version__ = "0"
+        fake.is_local.return_value = False
+        with mock.patch.dict(sys.modules, {"modal": fake}):
+            runpy.run_path(C.find(script))
+        return [(c[1][0], c[1][1]) for c in fake.mock_calls if c[0].endswith(("add_local_file", "add_local_dir"))]
+
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    train = added("modal_train.py")
+    check("modal_train.py: the configs and ablate.py come from places that exist",
+          sorted(os.path.relpath(a, HERE) for a, _ in train) == ["configs", os.path.join("training", "ablate.py")]
+          and all(os.path.exists(a) for a, _ in train), train)
     for script, roots in (("modal_eval.py", ["eval.py", "general_check.py", "orchestrate.py", "wild_eval.py"]),
                           ("modal_replay.py", ["replay_answers.py", "orchestrate.py"]),
                           ("modal_grpo.py", ["grpo_sample.py", "orchestrate.py"]),
                           ("modal_demo.py", ["demo_core.py", "orchestrate.py"]),
                           ("modal_push.py", ["adapter_card.py"])):
-        tree = ast.parse(open(os.path.join(HERE, script)).read())
-        files = next(ast.literal_eval(n.value) for n in ast.walk(tree)
+        src = open(C.find(script)).read()
+        files = next(ast.literal_eval(n.value) for n in ast.walk(ast.parse(src))
                      if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "FILES" for t in n.targets))
         missing = [f for f in files if not os.path.exists(os.path.join(HERE, f))]
         check(f"{script}: FILES lists only files that exist", not missing, missing)
+        names = [os.path.basename(f) for f in files]
+        check(f"{script}: the files go side by side into the container, each under its own name",
+              'add_local_file(str(TOP / _name), f"{ROOT}/{Path(_name).name}")' in src
+              and len(set(names)) == len(names), names)
         needed = local_imports(roots)
-        check(f"{script}: FILES ships every module its scripts import", needed <= set(files),
-              sorted(needed - set(files)))
+        check(f"{script}: FILES ships every module its scripts import", needed <= set(names),
+              sorted(needed - set(names)))
+        sent = added(script)
+        files_sent = [(a, b) for a, b in sent if os.path.isfile(a)]
+        check(f"{script}: run with a stand-in for modal, it adds each file of FILES from where it is",
+              {os.path.relpath(a, HERE) for a, _ in files_sent} >= {os.path.normpath(f) for f in files}
+              and all(os.path.exists(a) for a, _ in sent)
+              and all(b == "/root/robot_safety/" + os.path.basename(a) for a, b in files_sent),
+              [a for a, _ in sent if not os.path.exists(a)])
+        flat = os.path.join(tmp, "container_" + script[:-3])
+        os.makedirs(flat)
+        for f in files:
+            if os.path.exists(os.path.join(HERE, f)):
+                shutil.copy(os.path.join(HERE, f), flat)
+        code = "import sys; sys.path.insert(0, sys.argv[1]); [__import__(m) for m in sys.argv[2:]]"
+        p = subprocess.run([sys.executable, "-c", code, flat] + [n[:-3] for n in names if n.endswith(".py")],
+                           capture_output=True, text=True, cwd=tmp, env=env, timeout=60)
+        check(f"{script}: every shipped module imports in a folder that holds the shipped files alone",
+              p.returncode == 0, p.stderr.strip().splitlines()[-1:])
 
 
 def test_download_retry():
@@ -440,7 +490,7 @@ def test_general_download_only(tmp):
     cache = os.path.join(tmp, "general_dl")
     mock_openai.write_general_fixtures(cache)
     env = {k: v for k, v in os.environ.items() if k != "VLLM_SERVER_URL"}
-    p = subprocess.run([sys.executable, os.path.join(HERE, "general_check.py"), "--download-only", "--cache", cache,
+    p = subprocess.run([sys.executable, C.find("general_check.py"), "--download-only", "--cache", cache,
                         "--n-mmlu", "0", "--n-gsm8k", "0", "--n-ifeval", "10", "--n-tools", "10"],
                        capture_output=True, text=True, timeout=60, env=env)
     check("general check --download-only needs no server or model name",
@@ -472,9 +522,12 @@ def test_general_failure_is_survived(tmp):
                             ("it fails mid-run", "import sys\nsys.exit(0 if '--download-only' in sys.argv else 1)\n")):
             root = os.path.join(tmp, "root_" + label.replace(" ", "_"))
             os.makedirs(root)
-            for name in os.listdir(HERE):  # our scripts and frozen files, with a general check that always fails
-                if name.endswith((".py", ".json", ".sh", ".sha256")) and name != "general_check.py":
-                    os.symlink(os.path.join(HERE, name), os.path.join(root, name))
+            # Our scripts and frozen files side by side, as in a Modal container, with a general check that
+            # always fails.
+            for folder in ("",) + paths.FOLDERS:
+                for name in os.listdir(os.path.join(HERE, folder)):
+                    if name.endswith((".py", ".json", ".sh", ".sha256")) and name != "general_check.py":
+                        shutil.copy(os.path.join(HERE, folder, name), root)
             with open(os.path.join(root, "general_check.py"), "w") as f:
                 f.write(fake)
             with socket.socket() as sock:
@@ -923,7 +976,7 @@ def test_results_page(tmp):
     d, lo, hi = MR.general_interval(same, worse)
     check("general check interval: a 20-point drop is outside zero", abs(d + 0.2) < 1e-9 and hi < 0, (d, lo, hi))
 
-    script = [sys.executable, os.path.join(HERE, "make_results.py"), "--results", results]
+    script = [sys.executable, C.find("make_results.py"), "--results", results]
     p = subprocess.run(script + ["--check"], capture_output=True, text=True)
     check("results page: --check fails before the page is written", p.returncode != 0, p.stdout + p.stderr)
     subprocess.run(script, capture_output=True, text=True)
@@ -1156,7 +1209,7 @@ if __name__ == "__main__":
         test_general_sample_pages(tmp)
         test_general_failure_is_survived(tmp)
         test_models_choice(tmp)
-        test_modal_files()
+        test_modal_files(tmp)
         test_results_page(tmp)
         test_grpo_page(tmp)
         test_second_check_page(tmp)

@@ -18,6 +18,7 @@ from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import ablate as A  # noqa: E402
 import common as C  # noqa: E402
 import gen_data as G  # noqa: E402
@@ -198,7 +199,7 @@ def settings(path):
 
 
 def test_configs_and_modal():
-    tree = ast.parse(open(os.path.join(HERE, "modal_train.py")).read())
+    tree = ast.parse(open(C.find("modal_train.py")).read())
     names = ("ABLATIONS", "DATASET", "CONFIG")
     consts = {t.id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
               for t in n.targets if isinstance(t, ast.Name) and t.id in names}
@@ -218,18 +219,18 @@ def test_configs_and_modal():
               differ == ["dataset", "output_dir"], differ)
         check(f"{name}: the safety rows are the folder modal_train.py writes, the replay rows the main recipe's",
               got["dataset"] == [f"/mnt/halo/ablations/{name}", main["dataset"][1]], got["dataset"])
-    src = open(os.path.join(HERE, "modal_train.py")).read()
+    src = open(C.find("modal_train.py")).read()
     check("modal_train.py: ablate.py is shipped to the container and saves under /mnt/halo/ablations/<name>",
-          'add_local_file(str(HERE / "ablate.py"), REMOTE_ABLATE)' in src
+          'add_local_file(str(TOP / "training" / "ablate.py"), REMOTE_ABLATE)' in src
           and '"--save", f"/mnt/halo/ablations/{ablation}"' in src and '"--hub", DATASET' in src)
     imported = []
-    for node in ast.walk(ast.parse(open(os.path.join(HERE, "ablate.py")).read())):
+    for node in ast.walk(ast.parse(open(C.find("ablate.py")).read())):
         if isinstance(node, ast.Import):
             imported += [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.append(node.module)
-    check("ablate.py imports no other file of this folder, so it runs alone in the container",
-          not [m for m in imported if os.path.exists(os.path.join(HERE, m.split(".")[0] + ".py"))], imported)
+    check("ablate.py imports no other file of this project, so it runs alone in the container",
+          not [m for m in imported if os.path.exists(C.find(m.split(".")[0] + ".py"))], imported)
 
 
 if __name__ == "__main__":

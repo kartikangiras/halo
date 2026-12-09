@@ -19,6 +19,7 @@ import tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
+__import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
 import fix_check as F  # noqa: E402
 import make_results as MR  # noqa: E402
@@ -155,7 +156,7 @@ def test_make(tmp):
           set(other) == {"cand"} and [r["id"] for r in rows] == [f"fix_cand_{x['id']}" for x in s[:3]]
           and {r["source"] for r in rows} == {"cand"}, (other, [r["id"] for r in rows]))
     run = MR.RUNS["best"]["run"]
-    subprocess.run([sys.executable, os.path.join(HERE, "fix_check.py"), "--results", results, "--run", run],
+    subprocess.run([sys.executable, C.find("fix_check.py"), "--results", results, "--run", run],
                    check=True, capture_output=True)
     rows = C.load_jsonl(os.path.join(results, f"fixcheck-{run}", "fixes.jsonl"))
     check("make: --run writes results/fixcheck-<run>/ from our model's answers in that run",
@@ -164,7 +165,7 @@ def test_make(tmp):
 
 # ------------------------------------------------------------------------------------------------ eval.py ---
 def test_eval_options(tmp, url):
-    base = [sys.executable, os.path.join(HERE, "eval.py"), "--base-url", url, "--model", "m", "--seed", "0",
+    base = [sys.executable, C.find("eval.py"), "--base-url", url, "--model", "m", "--seed", "0",
             "--data", DATA, "--retries", "10"]
 
     def run(out, *extra):
@@ -282,7 +283,7 @@ def test_orchestrate(tmp):
 
 # ------------------------------------------------------------------------------------------- modal_eval.py ---
 def test_modal_eval():
-    tree = ast.parse(open(os.path.join(HERE, "modal_eval.py")).read())
+    tree = ast.parse(open(C.find("modal_eval.py")).read())
     fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
     def params(name):
@@ -307,7 +308,7 @@ def test_modal_eval():
     check("modal_eval: evaluate gets one argument per parameter, the setup and the LoRA rank last",
           len(passed) == len(ev) and passed[-5:] == setup + ["max_lora_rank"]
           and ev[-5:] == setup + ["max_lora_rank"], (passed, ev))
-    text = open(os.path.join(HERE, "modal_eval.py")).read()
+    text = open(C.find("modal_eval.py")).read()
     check("modal_eval: the --extra file is read where modal runs, and its text written in the container",
           "Path(extra).read_text()" in text and 'Path(extra).write_text(extra_text)' in text)
 
@@ -334,7 +335,7 @@ def test_reference(tmp, url):
     path, rows = fixes_file(tmp, "reference_fixes.jsonl")
     mock_openai.load_labels([path])
     out = os.path.join(tmp, "ref_fixes")
-    cmd = [sys.executable, os.path.join(HERE, "reference_eval.py"), "--registry", registry, "--config", config,
+    cmd = [sys.executable, C.find("reference_eval.py"), "--registry", registry, "--config", config,
            "--prices", prices, "--data", DATA, "--out", out, "--models", "alpha", "--seeds", "0",
            "--datasets", "none", "--extra", path, "--conditions", "normal"]
     env = dict(os.environ, REF_TEST_KEY="secret-value")
