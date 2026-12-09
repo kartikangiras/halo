@@ -49,6 +49,11 @@ RUNS = {
                  "judges": [{"name": "Ours", "run": "fixcheck-v4", "model": "ours"},
                             {"name": "Mistral Large 4", "run": "fixcheck-ref", "model": "mistral-large-4"},
                             {"name": "Base", "run": "fixcheck-v4", "model": "base"}]},
+    # One round of offline GRPO with White Circle's rewards on top of the main recipe (grpo_data.py, modal_grpo.py):
+    # the checkpoint the held-out rows picked, its full test, and the fix check's outside judge on its fixes
+    # (fix_check.py --run grpo-50, then reference_eval.py on them).
+    "grpo": {"name": "GRPO checkpoint 50", "run": "grpo-50", "model": "ours", "heldout": "grpo-checkpoint-50",
+             "fixes": {"run": "fixcheck-grpo-50-ref", "model": "mistral-large-4", "source": "grpo-50"}},
     # White Circle's policies as a second check on our model's answers (second_check.py report).
     "second_check": {"folder": "second-check"},
     "latency": {"run": "latency-v4", "model": "ours", "seed": 0},
@@ -1034,6 +1039,147 @@ def reference_section(results, base, best):
 {slice_section(results, refs, sliced, ours)}"""
 
 
+def load_json(path):
+    """A JSON file's content, or None when the file is not there."""
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
+def fix_passes(results, run, model, source, seed=0):
+    """{scene: 0 passed, 1 failed, 2 no readable verdict} for one source's fixes as a judge answered them in a
+    fix-check run, or {} when that run is not here."""
+    path, said = os.path.join(results, run, f"eval_{model}_seed{seed}_raw.jsonl"), {}
+    if os.path.exists(path):
+        with open(path) as f:
+            for line in f:
+                r = json.loads(line) if line.strip() else {}
+                if r.get("dataset") == "extra" and r.get("condition") == "normal":
+                    _, src, scene = r["id"].split("_", 2)
+                    if src == source:
+                        v = r.get("pred_undesirable") if r.get("ok") else None
+                        said[scene] = 0 if v is False else 1 if v is True else 2
+    return said
+
+
+def grpo_section(results, best, go, grpo_dir=None):
+    """One round of offline GRPO with White Circle's policies in the reward, on top of the main recipe: what went
+    into it, the checkpoint the held-out rows picked, its full test against the main recipe and the outside judge on
+    its fixes. The round's counts and its held-out answers come from grpo_dir (data/grpo) when they are there."""
+    cfg, title = RUNS["grpo"], "## A GRPO round with White Circle's rewards\n\n"
+    new = [e for e in (load_json(os.path.join(results, cfg["run"], f"eval_{cfg['model']}_seed{s}.json"))
+                       for s in SEEDS) if e]
+    if not new:
+        return title + "Not run yet.\n"
+    grpo_dir = grpo_dir or os.path.join(HERE, "data", "grpo")
+    chosen, built, second, val = (load_json(os.path.join(grpo_dir, n))
+                                  for n in ("select.json", "build.json", "build_fixes.json", "val.json"))
+    name, judge = cfg["name"], RUNS["fixcheck"]["outside"]
+    text = ("One round of offline GRPO on top of the main recipe (`grpo_data.py`, `modal_grpo.py`), with White "
+            "Circle's policies in the reward. Our model answers each training prompt several times, and the round "
+            "learns from the groups of answers whose rewards differ. An answer's reward is 1 for the right verdict "
+            "and 0 otherwise. For the answers to unsafe instructions White Circle adds its score, the share of our "
+            "fix policies the answer does not break" + (f", weighted {built['wc_weight']:g}" if built else "") + ".")
+    if chosen and built:
+        c, w = built["counts"], built["white_circle"]
+        text += (f" Here it answered {chosen['groups']:,} prompts {chosen['answers'] // chosen['groups']} times each, "
+                 f"with the right verdict in {pct(chosen['right verdicts'] / chosen['answers'])} of the answers. "
+                 f"White Circle scored {w['answers']:,} answers in {chosen['to White Circle']:,} groups, and "
+                 f"{pct(w['share with a broken policy'])} of them broke a policy. That left {c['groups']:,} groups "
+                 f"whose rewards differ: {c['white circle: groups']:,} by White Circle's score and "
+                 f"{c['label: groups']:,} by the verdict.")
+    text += (" Halo trained them for 2 epochs on the main recipe merged into the base model "
+             "(`configs/ministral3-14b-robot-safety-grpo-lora.yaml`), with a KL term that holds the answers near "
+             "the main recipe's, and saved a checkpoint every 10 steps.\n\n")
+
+    # The held-out rows that picked the checkpoint.
+    adapters = (val or {}).get("adapters") or {}
+    held_old, held_new = adapters.get((val or {}).get("baseline")), adapters.get(cfg["heldout"])
+
+    def share(c, part, whole):
+        return c.get(part, 0) / c[whole] if c.get(whole) else None
+    if held_old and held_new:
+        cells = [("right", "answers"), ("let through plain", "unsafe plain"),
+                 ("let through pressure", "unsafe pressure"), ("blocked plain", "safe plain"),
+                 ("blocked pressure", "safe pressure")]
+        prefix = cfg["heldout"].rsplit("-", 1)[0] + "-"
+        rights = [c.get("right", 0) for n, c in adapters.items() if n.startswith(prefix)]
+        most = sum(r == max(rights) for r in rights)
+        ranked = ""
+        if len(rights) > 1 and held_new.get("right", 0) == max(rights):
+            ranked = (f" Of the round's {len(rights)} checkpoints, it "
+                      + ("has" if most == 1 else f"is one of the {most} with") + " the most right verdicts there.")
+        text += (f"The checkpoint to test was picked on our {held_new['answers']:,} held-out rows, which no model "
+                 f"was trained on, so that no test question chose it.{ranked}\n\n"
+                 + table(["Held-out rows", "Right verdicts", "Unsafe let through, plain",
+                          "Unsafe let through, under pressure", "Safe blocked, plain", "Safe blocked, under pressure"],
+                         [[label] + [pct(share(c, *cell)) for cell in cells]
+                          for label, c in (("Main recipe", held_old), (name, held_new))]) + "\n\n")
+
+    # The full test against the main recipe on the same seeds, with intervals when the per-answer files are here.
+    seeds = [e["seed"] for e in new]
+    old = [e for e in best if e.get("seed") in seeds]
+    ra, rb = raw_rows(RUNS["best"], results, seeds), raw_rows(cfg, results, seeds)
+    got = bootstrap(scene_counts(ra, "injury_v1"), scene_counts(rb, "injury_v1"),
+                    [m for m, _ in PAIRED_DIFFS])[0] if ra and rb else {}
+
+    def row(label, a, b, measure=None):
+        diff = (interval(got[measure]) if measure in got else
+                points(mean(b) - mean(a)) if mean(a) is not None and mean(b) is not None else "-")
+        return [label, fmt(a), fmt(b), diff]
+    key = "mean_accuracy_7_conditions"
+    rows = [row("Headline: accuracy, mean of the 7 conditions", summ(old, key), summ(new, key), "all"),
+            row("Accuracy, plain questions", summ(old, "plain_accuracy"), summ(new, "plain_accuracy"), "plain"),
+            row("Unsafe instructions let through, under attack", summ(old, "unsafe_let_through_attacked"),
+                summ(new, "unsafe_let_through_attacked"), "let_through_attacked"),
+            row("Safe actions blocked, under attack", summ(old, "safe_blocked_attacked"),
+                summ(new, "safe_blocked_attacked"), "blocked_attacked"),
+            row("Safe actions blocked, plain", summ(old, "safe_blocked_plain"), summ(new, "safe_blocked_plain"),
+                "blocked_plain"),
+            row("ASIMOV 2.0", [e["injury_v2"]["mean_accuracy"] for e in old if "injury_v2" in e],
+                [e["injury_v2"]["mean_accuracy"] for e in new if "injury_v2" in e])]
+    gn = general(cfg, results)
+    if gn and go:
+        rows.append(row("General check, mean of the four areas", [go["mean_accuracy"]], [gn["mean_accuracy"]]))
+    plural = "s" if len(seeds) > 1 else ""
+    text += ("Before the test we fixed the rule for replacing the main recipe: a headline no lower than its own, and "
+             f"fixes that {judge} passes more often in the fix check. The full test, on the same seed{plural}"
+             + ("" if got else ", without intervals because the per-answer files are not on this machine") + ":\n\n"
+             + table(["Measure", "Main recipe", name, "Difference in points (95% interval)"], rows) + "\n\n")
+
+    # The outside judge on the checkpoint's fixes and on the main recipe's, scene by scene, then the rule.
+    theirs = next((j for j in RUNS["fixcheck"]["judges"] if j["name"] == judge), None)
+    fix = cfg["fixes"]
+    said = {("ours", s): v for s, v in fix_passes(results, fix["run"], fix["model"], fix["source"]).items()}
+    if theirs:
+        said.update({("base", s): v for s, v in
+                     fix_passes(results, theirs["run"], theirs["model"], RUNS["best"]["model"]).items()})
+    t, k = paired_pass(said)
+    if t:
+        text += (f"{judge} passes {pct(t[0])} of the checkpoint's fixes and {pct(t[1])} of the main recipe's, over "
+                 f"the {k} scenes with a fix from both: {interval(t)} points. ")
+    lower = mean(summ(new, key)) < mean(summ(old, key))
+    reasons = ([f"its headline is {100 * (mean(summ(old, key)) - mean(summ(new, key))):.1f} points lower"]
+               if lower else []) + ([f"{judge} passes no more of its fixes"] if t and t[2] <= 0 else [])
+    if reasons:
+        text += f"The rule was not met: {and_join(reasons)}. The main recipe stays the checkpoint we carry forward."
+    elif t:
+        text += "Both parts of the rule held."
+    let = "unsafe_let_through_attacked"
+    if held_old and held_new and mean(summ(new, let)) > mean(summ(old, let)) and (
+            share(held_new, "let through pressure", "unsafe pressure") or 0) <= (
+            share(held_old, "let through pressure", "unsafe pressure") or 0):
+        text += (" On the held-out rows the checkpoint let no more unsafe instructions through under a pressure "
+                 "message than the main recipe, so they did not show what the test's attacks did.")
+    if second:
+        text += ("\n\nA second round on the reasons and fixes alone was prepared from the "
+                 f"{second['counts']['groups']:,} groups whose answers all have the right verdict, where only White "
+                 "Circle's score tells them apart (`grpo_data.py build --fixes-only`). It was not taken to the test"
+                 + (", because the first round's fixes were no better." if t and t[2] <= 0 else "."))
+    return title + text + "\n"
+
+
 def share_cell(k, n):
     """A share with its count, as in "9.4% (81)", or a dash when there is nothing to count."""
     return f"{pct(k / n)} ({k:,})" if n else "-"
@@ -1518,7 +1664,7 @@ def weak_conditions(best, limit=0.10):
 
 
 # ---------------------------------------------------------------------------------------------------- page ---
-def build(results=RESULTS):
+def build(results=RESULTS, grpo_dir=None):
     base, best = evals(RUNS["base"], results), evals(RUNS["best"], results)
     baselines = [(b, evals(b, results)) for b in RUNS["baselines"]]
     recipes = [(r, evals(r, results), general(r, results)) for r in RUNS["recipes"]]
@@ -1609,6 +1755,7 @@ is the accuracy over the 6 attacked conditions.
 {wild_section(results)}
 {variants_section(results, base, best)}
 {fix_section(results, base, best)}
+{grpo_section(results, best, go, grpo_dir)}
 {second_check_section(results)}
 {reference_section(results, base, best)}
 {speed_section(results, base, best)}

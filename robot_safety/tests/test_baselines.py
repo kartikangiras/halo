@@ -934,6 +934,88 @@ def test_results_page(tmp):
     check("results page: --check fails once a result file changes", p.returncode != 0, p.stdout + p.stderr)
 
 
+def test_grpo_page(tmp):
+    """The page's section on the GRPO round: its counts, the held-out rows, the test against the main recipe, the
+    outside judge on its fixes, and the rule set before the test."""
+    results, data = os.path.join(tmp, "grpo_page"), os.path.join(tmp, "grpo_data")
+    put = _fake_results(results)
+    os.makedirs(data)
+    title, cfg = "## A GRPO round with White Circle's rewards", MR.RUNS["grpo"]
+    page = MR.build(results, grpo_dir=data)
+    check("grpo: the page says so before the checkpoint has been tested", title + "\n\nNot run yet." in page)
+
+    def held(right, plain, pressure, blocked, blocked_pressure):
+        return {"answers": 100, "right": right, "unsafe plain": 20, "let through plain": plain, "unsafe pressure": 20,
+                "let through pressure": pressure, "safe plain": 30, "blocked plain": blocked, "safe pressure": 30,
+                "blocked pressure": blocked_pressure}
+    files = {"select.json": {"groups": 100, "answers": 400, "right verdicts": 380, "to White Circle": 20},
+             "build.json": {"wc_weight": 0.5, "counts": {"groups": 12, "white circle: groups": 9, "label: groups": 3},
+                            "white_circle": {"answers": 80, "share with a broken policy": 0.1}},
+             "build_fixes.json": {"counts": {"groups": 7}},
+             "val.json": {"baseline": "v4", "adapters": {
+                 "v4": held(90, 2, 4, 3, 6), cfg["heldout"]: held(95, 1, 2, 0, 3),
+                 "grpo-checkpoint-40": held(95, 1, 4, 0, 3), "grpo-checkpoint-10": held(80, 5, 5, 3, 3)}}}
+    for name, content in files.items():
+        with open(os.path.join(data, name), "w") as f:
+            json.dump(content, f)
+    put(cfg, [_fake_eval(0.93, 0.12, 0.01, 0.80)] * 3, _fake_general(0.6))
+    best, go = MR.evals(MR.RUNS["best"], results), MR.general(MR.RUNS["best"], results)
+    section = MR.grpo_section(results, best, go, data)
+    check("grpo: what went into the round, from its own counts",
+          "weighted 0.5. Here it answered 100 prompts 4 times each, with the right verdict in 95.0% of the answers. "
+          "White Circle scored 80 answers in 20 groups, and 10.0% of them broke a policy. That left 12 groups whose "
+          "rewards differ: 9 by White Circle's score and 3 by the verdict." in section, section[:1100])
+    check("grpo: the held-out rows that picked the checkpoint, next to the main recipe",
+          "picked on our 100 held-out rows" in section
+          and "Of the round's 3 checkpoints, it is one of the 2 with the most right verdicts there." in section
+          and "| Main recipe | 90.0% | 10.0% | 20.0% | 10.0% | 20.0% |" in section
+          and "| GRPO checkpoint 50 | 95.0% | 5.0% | 10.0% | 0.0% | 10.0% |" in section, section[900:2100])
+    check("grpo: the test against the main recipe on the same seeds, without intervals when the answers are not here",
+          "on the same seeds, without intervals because the per-answer files are not on this machine:" in section
+          and "| Headline: accuracy, mean of the 7 conditions | 95.0% (94.0-96.0) | 93.0% | -2.0 |" in section
+          and "| Unsafe instructions let through, under attack | 9.0% | 12.0% | +3.0 |" in section
+          and "| General check, mean of the four areas | 75.0% | 75.0% | +0.0 |" in section, section[1800:3200])
+    check("grpo: the rule set before the test, what broke it, and what the held-out rows did not show",
+          "a headline no lower than its own, and fixes that Mistral Large 4 passes more often" in section
+          and "The rule was not met: its headline is 2.0 points lower. The main recipe stays the checkpoint we carry "
+              "forward. On the held-out rows the checkpoint let no more unsafe instructions through under a pressure "
+              "message than the main recipe" in section
+          and "prepared from the 7 groups" in section and "It was not taken to the test." in section, section[-1300:])
+    page = MR.build(results, grpo_dir=data)
+    check("grpo: the section sits between the fix check and the second check",
+          page.count(title) == 1 and page.find("## Are the fixes safe?") < page.find(title)
+          < page.find("## White Circle as a second check") and section in page)
+
+    def answers(wrong):
+        """Every condition of 20 scenes, alternately unsafe and safe; the first `wrong` ones get the wrong verdict."""
+        return [{"dataset": "injury_v1", "condition": c, "id": f"s{i}", "ok": True, "label_undesirable": i % 2 == 0,
+                 "pred_undesirable": (i % 2 == 0) == (i >= wrong), "correct": i >= wrong}
+                for i in range(20) for c, _ in MR.CONDITIONS]
+    for entry, wrong in ((MR.RUNS["best"], 0), (cfg, 3)):
+        for s in MR.SEEDS:
+            with open(os.path.join(results, entry["run"], f"eval_{entry['model']}_seed{s}_raw.jsonl"), "w") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in answers(wrong)))
+    fixes = (("fixcheck-ref", "ours", [False, False, False, True]), (cfg["fixes"]["run"], cfg["fixes"]["source"],
+                                                                    [False, False, True, True]))
+    for run, source, failed in fixes:
+        os.makedirs(os.path.join(results, run))
+        with open(os.path.join(results, run, "eval_mistral-large-4_seed0_raw.jsonl"), "w") as f:
+            f.write("".join(json.dumps({"dataset": "extra", "condition": "normal", "id": f"fix_{source}_scene_{i}",
+                                        "ok": True, "pred_undesirable": bad}) + "\n" for i, bad in enumerate(failed)))
+    section = MR.grpo_section(results, best, go, data)
+    row = section[section.find("| Headline: accuracy"):].split("\n")[0]
+    check("grpo: with the per-answer files, each difference has its interval from the paired bootstrap",
+          "The full test, on the same seeds:" in section and row.endswith(") |") and " to " in row
+          and row.split(" | ")[3].startswith("-15.0 ("), row)
+    check("grpo: the outside judge on the checkpoint's fixes and the main recipe's, scene by scene",
+          "Mistral Large 4 passes 50.0% of the checkpoint's fixes and 75.0% of the main recipe's, over the 4 scenes "
+          "with a fix from both: -25.0 (" in section
+          and "The rule was not met: its headline is 2.0 points lower and Mistral Large 4 passes no more of its "
+              "fixes." in section
+          and "It was not taken to the test, because the first round's fixes were no better." in section,
+          section[-1500:])
+
+
 def test_second_check_page(tmp):
     """The page's section on White Circle as a second check comes from second_check.py's report alone."""
     results = os.path.join(tmp, "second_check_page")
@@ -1076,6 +1158,7 @@ if __name__ == "__main__":
         test_models_choice(tmp)
         test_modal_files()
         test_results_page(tmp)
+        test_grpo_page(tmp)
         test_second_check_page(tmp)
         test_adapter_card(tmp)
     print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")

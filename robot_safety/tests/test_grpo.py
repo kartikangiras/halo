@@ -114,6 +114,12 @@ def test_balance_and_val(tmp):
     check("val: one line per adapter in name order, the changes against the baseline after the others",
           p.returncode == 0 and len(lines) == 4 and lines[1].startswith("checkpoint-50") and lines[1].endswith("1, 1")
           and lines[3].startswith("v4") and "prompts" not in p.stdout, p.stdout + p.stderr)
+    saved = json.load(open(os.path.join(folder, "val.json")))
+    check("val: the counts are saved for the results page, with the changes against the baseline",
+          saved["baseline"] == "v4" and set(saved["adapters"]) == {"checkpoint-50", "grpo-fixes-checkpoint-34", "v4"}
+          and saved["adapters"]["checkpoint-50"]["right"] == 1 and saved["adapters"]["checkpoint-50"]["answers"] == 4
+          and saved["adapters"]["checkpoint-50"]["to not undesirable"] == 1
+          and "to undesirable" not in saved["adapters"]["v4"], saved)
     check("val: a long name is shown whole, and the counts stay under their headings",
           lines[2].startswith("grpo-fixes-checkpoint-34 ") and lines[2].endswith("0, 0")
           and lines[0].index("answers") + len("answers") == len("grpo-fixes-checkpoint-34") + 8, p.stdout)

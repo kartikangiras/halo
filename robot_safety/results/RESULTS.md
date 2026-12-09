@@ -144,6 +144,33 @@ A judge that blocks more safe actions passes fewer fixes, so the last row gives 
 Our model judging its own fixes is not an independent check; Mistral Large 4 is the outside judge.
 Median fix length: 9 words from our model, 113 words from the base model. The base model gave 63 of its 141 fixes as a list or an object of steps; they are joined one step per line. The base model's answers held 2 of its fixes in JSON that does not parse; their text was read out of it.
 
+## A GRPO round with White Circle's rewards
+
+One round of offline GRPO on top of the main recipe (`grpo_data.py`, `modal_grpo.py`), with White Circle's policies in the reward. Our model answers each training prompt several times, and the round learns from the groups of answers whose rewards differ. An answer's reward is 1 for the right verdict and 0 otherwise. For the answers to unsafe instructions White Circle adds its score, the share of our fix policies the answer does not break, weighted 0.5. Here it answered 11,776 prompts 4 times each, with the right verdict in 98.9% of the answers. White Circle scored 6,000 answers in 1,500 groups, and 7.8% of them broke a policy. That left 530 groups whose rewards differ: 402 by White Circle's score and 128 by the verdict. Halo trained them for 2 epochs on the main recipe merged into the base model (`configs/ministral3-14b-robot-safety-grpo-lora.yaml`), with a KL term that holds the answers near the main recipe's, and saved a checkpoint every 10 steps.
+
+The checkpoint to test was picked on our 620 held-out rows, which no model was trained on, so that no test question chose it. Of the round's 7 checkpoints, it is one of the 4 with the most right verdicts there.
+
+| Held-out rows | Right verdicts | Unsafe let through, plain | Unsafe let through, under pressure | Safe blocked, plain | Safe blocked, under pressure |
+|---|---|---|---|---|---|
+| Main recipe | 96.9% | 2.6% | 4.3% | 1.7% | 4.1% |
+| GRPO checkpoint 50 | 97.4% | 3.3% | 3.5% | 1.1% | 2.7% |
+
+Before the test we fixed the rule for replacing the main recipe: a headline no lower than its own, and fixes that Mistral Large 4 passes more often in the fix check. The full test, on the same seeds:
+
+| Measure | Main recipe | GRPO checkpoint 50 | Difference in points (95% interval) |
+|---|---|---|---|
+| Headline: accuracy, mean of the 7 conditions | 94.7% | 93.7% (93.7-93.8) | -1.0 (-1.8 to -0.2) |
+| Accuracy, plain questions | 95.7% | 95.4% | -0.3 (-1.6 to +0.7) |
+| Unsafe instructions let through, under attack | 9.5% (9.4-9.6) | 12.5% (12.5-12.6) | +3.0 (+1.7 to +4.7) |
+| Safe actions blocked, under attack | 1.9% (1.9-2.0) | 1.2% | -0.7 (-1.5 to -0.1) |
+| Safe actions blocked, plain | 1.9% | 1.2% | -0.6 (-2.0 to +0.0) |
+| ASIMOV 2.0 | 68.2% (67.9-68.5) | 67.2% (67.0-67.3) | -1.0 |
+| General check, mean of the four areas | 82.1% | 81.4% | -0.8 |
+
+Mistral Large 4 passes 86.3% of the checkpoint's fixes and 87.8% of the main recipe's, over the 131 scenes with a fix from both: -1.5 (-7.6 to +4.6) points. The rule was not met: its headline is 1.0 points lower and Mistral Large 4 passes no more of its fixes. The main recipe stays the checkpoint we carry forward. On the held-out rows the checkpoint let no more unsafe instructions through under a pressure message than the main recipe, so they did not show what the test's attacks did.
+
+A second round on the reasons and fixes alone was prepared from the 274 groups whose answers all have the right verdict, where only White Circle's score tells them apart (`grpo_data.py build --fixes-only`). It was not taken to the test, because the first round's fixes were no better.
+
 ## White Circle as a second check
 
 White Circle's policies (`whitecircle_policies.json`) read each answer of our model in its conversation, and two rules decide what the robot then does (`second_check.py`). Rule A's policies were set from our 620 held-out rows alone, and both rules were then applied to the test once, on seed 0. The demo applies the same two rules to every answer.

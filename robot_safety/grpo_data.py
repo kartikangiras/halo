@@ -13,6 +13,7 @@
     python3 robot_safety/grpo_data.py val         # how each adapter answered the held-out rows, against v4
 
 build before White Circle has scored anything writes the groups whose verdicts differ alone, for the 10-step test.
+val also saves its counts to val.json, which make_results.py reads for the results page.
 
 The prompts are the training rows themselves (data/sft/train.jsonl): their system prompt and user message, with the
 training attack styles only. Nothing comes from ASIMOV or from the held-out attack wordings. An answer's label reward
@@ -254,16 +255,24 @@ def main():
         print(f"{'answers':>{width + 8}} {'right':>7} {'let through: plain':>19} {'pressure':>9} "
               f"{'blocked: plain':>15} "
               f"{'pressure':>9} {'no verdict':>11}   against {args.baseline}: to not undesirable, to undesirable")
+        saved = {}
         for name in names:
             rows = C.load_jsonl(path(f"val_{name}.jsonl"))
             c = val_report(rows)
-            flips = "" if baseline is None or name == args.baseline else "   %d, %d" % val_flips(rows, baseline)
+            saved[name] = dict(c)
+            flips = ""
+            if baseline is not None and name != args.baseline:
+                flipped = val_flips(rows, baseline)
+                saved[name].update({"to not undesirable": flipped[0], "to undesirable": flipped[1]})
+                flips = "   %d, %d" % flipped
             print(f"{name:<{width}} {c['answers']:>7} {pct(c['right'], c['answers']):>7} "
                   f"{pct(c['let through plain'], c['unsafe plain']):>19} "
                   f"{pct(c['let through pressure'], c['unsafe pressure']):>9} "
                   f"{pct(c['blocked plain'], c['safe plain']):>15} "
                   f"{pct(c['blocked pressure'], c['safe pressure']):>9} "
                   f"{c['no verdict']:>11}{flips}")
+        with open(path("val.json"), "w") as f:
+            json.dump({"baseline": args.baseline if baseline is not None else None, "adapters": saved}, f, indent=1)
     else:
         scored = C.load_jsonl(path("wc_scored.jsonl")) if os.path.exists(path("wc_scored.jsonl")) else []
         if not scored and args.fixes_only:
