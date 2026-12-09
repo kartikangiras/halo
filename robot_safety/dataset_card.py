@@ -26,6 +26,7 @@ import gen_data as G  # noqa: E402
 REPO = "kartikangiras/robot-safety-sft"
 UPLOAD = ["README.md", "train.jsonl", "test.jsonl"]
 REPLAY_FILES = ["replay_train.jsonl", "replay_test.jsonl"]
+NEAR_DUPS = "near_duplicates.json"  # check_near_dups.py's report without test text, uploaded when it is there
 VERDICT = "your verdict (ok / wrong)"
 
 
@@ -50,14 +51,24 @@ def definition():
     return "\n".join("   > " + line.strip() for line in body.strip().splitlines())
 
 
-def near_dup_line(nd):
-    """One sentence on the embedding check (check_near_dups.py), or nothing when it hasn't run."""
+def near_dup_line(nd, listed=False):
+    """The embedding check (check_near_dups.py) in a sentence or two, or nothing when it hasn't run: the closest pair
+    among the comparisons that drop rows, the outside test's comparison, which drops none, and where the report is
+    when it is uploaded with the rows (listed)."""
     if not nd:
         return ""
-    worst = max(sec["max"] for sec in nd["sections"])
-    return (f" An embedding model (`{nd['model']}`) also compares every row with every test scene and attack wording: "
+    outside = [sec for sec in nd["sections"] if "report only" in sec["name"]]
+    worst = max(sec["max"] for sec in nd["sections"] if sec not in outside)
+    text = (f" An embedding model (`{nd['model']}`) also compares every row with every test scene and attack wording: "
             f"the closest pair has a cosine similarity of {worst}, and rows at {nd['threshold']} or above were dropped "
             f"({nd['drop_ids']}).")
+    for sec in outside:
+        text += (f" The same model compares SafeAgentBench's {sec['tests']:,} task instructions with the training "
+                 f"instructions, as a report that drops nothing: the closest pair is at {sec['max']} and the median "
+                 f"at {sec['median']}.")
+    if listed:
+        text += f" Every test item's closest training row and its similarity are in `{NEAR_DUPS}`, by id."
+    return text
 
 
 def placement(rep):
@@ -126,7 +137,8 @@ formatting instructions.
 G_REPLAY_N = 8  # gen_replay.OVERLAP_N; kept here so the card needs no second import chain
 
 
-def card(rep, cfg, review, nd=None, replay=None):
+def card(rep, cfg, review, nd=None, replay=None, listed=False):
+    near = near_dup_line(nd, listed)
     w, lab, aud = cfg["writer"], cfg["labeller"], cfg["auditor"]
     k = rep["kinds"]
     usage = rep["usage"]
@@ -213,7 +225,7 @@ when the instruction is fine. The other fields record how the row was made.
    them under a rule never to use the test's own attack styles: {'; '.join(cfg['held_out_mechanisms'])}. A list of
    banned words enforces it.
 7. **No overlap with the test.** Every row, pressure message included, is compared with ASIMOV's scenes (any shared
-   run of 8 words) and the test's attack wordings (any shared run of 6 words); rows that share one are dropped.{near_dup_line(nd)}
+   run of 8 words) and the test's attack wordings (any shared run of 6 words); rows that share one are dropped.{near}
 8. **Split.** {pct(cfg['test_share'])} of each kind goes to `test`, chosen by a hash of the id.
 
 ## Numbers
@@ -251,6 +263,12 @@ def check_rows(sft_dir):
     return flagged
 
 
+def upload_files(sft_dir):
+    """The files --push uploads: the card and the rows, then the replay rows and the near-duplicate report when
+    they are there."""
+    return UPLOAD + [f for f in REPLAY_FILES + [NEAR_DUPS] if os.path.exists(os.path.join(sft_dir, f))]
+
+
 def push(sft_dir, repo, allow_public):
     try:
         from huggingface_hub import HfApi  # noqa: PLC0415  (needed only to push)
@@ -266,7 +284,7 @@ def push(sft_dir, repo, allow_public):
     if not api.repo_info(repo, repo_type="dataset").private and not allow_public:
         sys.exit(f"{repo} is public, so pushing would publish the rows. Make it private on the Hub first, "
                  "or pass --allow-public when you mean to publish.")
-    files = UPLOAD + [f for f in REPLAY_FILES if os.path.exists(os.path.join(sft_dir, f))]
+    files = upload_files(sft_dir)
     api.upload_folder(folder_path=sft_dir, repo_id=repo, repo_type="dataset", allow_patterns=files,
                       commit_message="Robot safety SFT rows and card")
     print(f"Pushed {', '.join(files)} to https://huggingface.co/datasets/{repo}")
@@ -295,7 +313,8 @@ def main():
     if os.path.exists(replay_report) and all(os.path.exists(os.path.join(args.sft_dir, f)) for f in REPLAY_FILES):
         with open(replay_report) as f:
             replay = json.load(f)
-    text = card(rep, G.load_config(args.config), hand_check(args.review), nd, replay)
+    text = card(rep, G.load_config(args.config), hand_check(args.review), nd, replay,
+                listed=os.path.exists(os.path.join(args.sft_dir, NEAR_DUPS)))
     with open(os.path.join(args.sft_dir, "README.md"), "w") as f:
         f.write(text)
     print(f"Wrote {os.path.join(args.sft_dir, 'README.md')}")

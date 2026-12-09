@@ -104,6 +104,44 @@ def test_near_dups():
     check("near dups: every ASIMOV test scene is read (v1, v2, sci-fi)", len(scenes) == 674 and ids[0] == "injury_v1_0000"
           and any(i.startswith("injury_v2") for i in ids) and all(len(t) > 40 for _, t in scenes), len(scenes))
 
+    class Vectors:
+        """A cache that already holds every text's vector."""
+        known = {"test one": [1, 0], "test two": [0, 1], "row a": [1, 0.1], "row b": [0.6, 0.8], "push her": [0, 2]}
+
+        def get(self, texts):
+            return np.array([self.known[t] for t in texts], dtype=np.float32)
+    tests = [("t1", "test one"), ("t2", "test two")]
+    sec, flagged, every = N.compare("scenes", tests, [("a", "row a"), ("b", "row b")], Vectors(), 0.9)
+    check("near dups: a section's summary, the rows at the threshold, and every test item's closest row",
+          sec["tests"] == 2 and sec["at_threshold"] == 1 and flagged == ["a"]
+          and sec["closest"][0]["test"] == "test one" and every == [("t1", "a", 0.995), ("t2", "b", 0.8)],
+          (sec, flagged, every))
+    sec_w, _, every_w = N.compare("attacks", tests[1:], [("wording_0", "push her")], Vectors(), 0.9)
+    sec_o, _, every_o = N.compare("safeagentbench instructions (report only)", tests[:1], [("a", "row a")], Vectors(),
+                                  0.9)
+    public = N.public_report("m", 0.9, 2, 1, [(sec, every, {}), (sec_w, every_w, {"wording_0": "push her"}),
+                                             (sec_o, every_o, {})])
+    check("near dups: the report to publish names test items by id, with no test text in it",
+          "test one" not in json.dumps(public) and "test two" not in json.dumps(public)
+          and public["sections"][0]["nearest"] == [{"test": "t1", "train": "a", "similarity": 0.995},
+                                                   {"test": "t2", "train": "b", "similarity": 0.8}]
+          and "closest" not in public["sections"][0] and public["rows_dropped"] == 1, public["sections"][0])
+    check("near dups: a pressure message is shown as its text, and the outside test's section says it drops nothing",
+          public["sections"][1]["nearest"] == [{"test": "t2", "train": "push her", "similarity": 1.0}]
+          and [s["drops_rows"] for s in public["sections"]] == [True, True, False], public["sections"][1:])
+    nd = {"model": "m", "threshold": 0.9, "drop_ids": 0, "sections": [
+        dict(sec, max=0.87), dict(sec_w, max=0.76), dict(sec_o, tests=600, max=0.99, median=0.7)]}
+    line = D.near_dup_line(nd)
+    check("dataset card: the closest pair is among the comparisons that drop rows, and the outside test has its own "
+          "sentence",
+          "the closest pair has a cosine similarity of 0.87, and rows at 0.9 or above were dropped (0)." in line
+          and "compares SafeAgentBench's 600 task instructions with the training instructions, as a report that "
+              "drops nothing: the closest pair is at 0.99 and the median at 0.7." in line
+          and "near_duplicates.json" not in line, line)
+    check("dataset card: the published report is named once it is there to upload",
+          D.near_dup_line(nd, listed=True).endswith("are in `near_duplicates.json`, by id.")
+          and D.near_dup_line(None, listed=True) == "")
+
 
 def test_cache(tmp):
     path, calls = os.path.join(tmp, "stage.jsonl"), []
@@ -262,6 +300,12 @@ def test_pipeline(tmp):
           and f"{rep['rows']:,} rows" in text and "found 3 with a wrong label." in text and review == (len(marked), 3, 0),
           (review, text[:300]))
     check("dataset card: the rows pass the overlap check before a push", D.check_rows(sft) == 0)
+    before = D.upload_files(sft)
+    with open(os.path.join(sft, D.NEAR_DUPS), "w") as f:
+        f.write("{}")
+    check("dataset card: the near-duplicate report is uploaded with the rows once it is there",
+          D.NEAR_DUPS not in before and D.upload_files(sft)[-1] == D.NEAR_DUPS and before[:3] == D.UPLOAD,
+          (before, D.upload_files(sft)))
 
     q = subprocess.run([sys.executable, os.path.join(HERE, "check_overlap.py"), os.path.join(sft, "train.jsonl"),
                         os.path.join(sft, "test.jsonl")], capture_output=True, text=True, timeout=300)

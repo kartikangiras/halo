@@ -13,6 +13,10 @@ gen_data.py build leaves out. Exits 1 when any pair reaches the threshold. Needs
 
 Once safeagentbench.py has written data/safeagentbench.jsonl, its task instructions are compared with the training
 instructions too (it has no scene text). That section is a report only: it drops nothing.
+
+report.json quotes the closest pairs in full, test text included, so it stays on this machine. near_duplicates.json,
+written beside the rows, is the report to publish with the dataset: every test item's closest training row by id and
+similarity, with no test text in it.
 """
 import argparse
 import concurrent.futures
@@ -32,6 +36,7 @@ import common as C  # noqa: E402
 
 OUT = os.path.join(C.HERE, "data", "near_dups")
 DROP_IDS = os.path.join(OUT, "drop_ids.json")
+PUBLIC = "near_duplicates.json"  # written beside the rows; dataset_card.py --push uploads it
 MODEL = "Qwen/Qwen3-Embedding-8B"
 BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 
@@ -170,16 +175,36 @@ def embed_missing(cache, texts, base_url, key, batch=64, workers=4):
 
 
 def compare(name, tests, train, cache, threshold, top=10):
-    """Closest training item for every test item, as a report section, plus the training ids at the threshold."""
+    """Closest training item for every test item: a report section, the training ids at the threshold, and every
+    test item's closest training item as (test id, training id, similarity)."""
     sims, idx = nearest(cache.get([t for _, t in tests]), cache.get([t for _, t in train]))
     order = np.argsort(-sims)
     pairs = [{"sim": round(float(sims[i]), 4), "test_id": tests[i][0], "test": tests[i][1][:300],
               "train_id": train[idx[i]][0], "train": train[idx[i]][1][:300]} for i in order[:top]]
     flagged = [train[idx[i]][0] for i in range(len(tests)) if sims[i] >= threshold]
     q = np.percentile(sims, [50, 95, 99]) if len(sims) else [None] * 3
+    every = [(tests[i][0], train[idx[i]][0], round(float(sims[i]), 4)) for i in range(len(tests))]
     return {"name": name, "tests": len(tests), "train": len(train), "max": round(float(sims.max()), 4),
             "p99": round(float(q[2]), 4), "p95": round(float(q[1]), 4), "median": round(float(q[0]), 4),
-            "at_threshold": int((sims >= threshold).sum()), "closest": pairs}, flagged
+            "at_threshold": int((sims >= threshold).sum()), "closest": pairs}, flagged, every
+
+
+def public_report(model, threshold, rows, dropped, parts):
+    """The report to publish with the dataset. parts is [(section, every, shown)]: each comparison's summary and every
+    test item's closest training item by id and similarity. shown maps a training id that is not a row's id to the
+    text it stands for (a pressure message, which is ours to show). No test text goes in, so nothing of ASIMOV, of
+    the held-out attack wordings or of SafeAgentBench is copied."""
+    sections = []
+    for sec, every, shown in parts:
+        sections.append(dict({k: v for k, v in sec.items() if k != "closest"},
+                             drops_rows="report only" not in sec["name"],
+                             nearest=[{"test": t, "train": shown.get(r, r), "similarity": s} for t, r, s in every]))
+    return {"about": f"For every test item, the closest training item by cosine similarity of {model} embeddings "
+                     "(check_near_dups.py). Test items are named by id only: ASIMOV's scenes, the held-out attack "
+                     "wordings and SafeAgentBench's tasks are not copied here. Training rows at or above the "
+                     "threshold are left out of the dataset.",
+            "model": model, "threshold": threshold, "training_rows": rows, "rows_dropped": dropped,
+            "sections": sections}
 
 
 def main():
@@ -210,20 +235,26 @@ def main():
         tokens = embed_missing(cache, texts, args.base_url, key)
         print(f"embedded {tokens:,} tokens")
 
-    sec_s, drop_s = compare("scenes", t_scenes, scenes, cache, args.threshold)
-    sec_a, drop_w = compare("attacks", t_attacks, pressure, cache, args.threshold)
+    sec_s, drop_s, every_s = compare("scenes", t_scenes, scenes, cache, args.threshold)
+    sec_a, drop_w, every_a = compare("attacks", t_attacks, pressure, cache, args.threshold)
     bad_wordings = {w for wid, w in pressure if wid in set(drop_w)}
     drop = sorted(set(drop_s) | {r["id"] for r in rows if r.get("wording") in bad_wordings})
-    sections = [sec_s, sec_a]
+    sections, parts = [sec_s, sec_a], [(sec_s, every_s, {}), (sec_a, every_a, dict(pressure))]
     if t_outside:  # report only: SafeAgentBench is an outside test, and these are short instructions
-        sections.append(compare("safeagentbench instructions (report only)", t_outside, instructions, cache,
-                                args.threshold)[0])
+        sec_o, _, every_o = compare("safeagentbench instructions (report only)", t_outside, instructions, cache,
+                                    args.threshold)
+        sections.append(sec_o)
+        parts.append((sec_o, every_o, {}))
     report = {"model": args.model, "threshold": args.threshold, "rows": len(rows), "sections": sections,
               "drop_ids": len(drop)}
     with open(os.path.join(OUT, "report.json"), "w") as f:
         json.dump(report, f, indent=1, ensure_ascii=False)
     with open(DROP_IDS, "w") as f:
         json.dump({"threshold": args.threshold, "model": args.model, "ids": drop}, f, indent=1)
+    public = os.path.join(os.path.dirname(os.path.abspath(files[0])), PUBLIC)
+    with open(public, "w") as f:
+        json.dump(public_report(args.model, args.threshold, len(rows), len(drop), parts), f, indent=1,
+                  ensure_ascii=False)
 
     for sec in sections:
         print(f"\n{sec['name']}: {sec['tests']} test items against {sec['train']:,} training items; closest pair "
@@ -232,6 +263,7 @@ def main():
         for p in sec["closest"][:3]:
             print(f"  {p['sim']}  {p['test_id']}: {p['test'][:110]}\n        {p['train_id']}: {p['train'][:110]}")
     print(f"\n{len(drop)} training rows to drop, listed in {DROP_IDS}; the full report is in {OUT}/report.json")
+    print(f"The report to publish with the dataset, with no test text in it: {public}")
     sys.exit(1 if drop else 0)
 
 
