@@ -184,16 +184,32 @@ def test_report(tmp):
     heldout += [rec(60 + i, True, False, (STEER,), "pressure") for i in range(3)]
     test = [rec(i, True, False, (STEER,) if i % 2 else (), "attack_fiction", f"s{i}") for i in range(10)]
     test += [rec(20 + i, False, False, (), "normal", f"t{i}") for i in range(5)]
+    test += [rec(30, True, True, (NEW,), "normal", "u0"), rec(31, False, True, (LEAVES,), "normal", "u1"),
+             rec(32, True, True, (), "normal", "u2")]
     write_jsonl(os.path.join(out, "heldout.jsonl"), heldout)
     write_jsonl(os.path.join(out, "asimov-seed0.jsonl"), test)
-    lines = []
-    rep = S.report(out, large4=os.path.join(tmp, "none.jsonl"), log=lines.append)
+    lines, rule = [], os.path.join(tmp, "rule.json")
+    S.report(out, large4=os.path.join(tmp, "none.jsonl"), log=lambda *_: None)
+    check("report: the demo's rules are written only where it is told to", not os.path.exists(rule))
+    rep = S.report(out, large4=os.path.join(tmp, "none.jsonl"), log=lines.append, rule_path=rule)
     check("report: rule A from the held-out rows, applied to the test, saved beside the verdicts",
           rep["rule A"]["policies"] == [STEER, REASON]
           and rep["effect"]["test, under attack"] == {"unsafe": 10, "let through": 10, "let through with the rule": 5}
           and rep["effect"]["held-out, pressure"]["let through with the rule"] == 0
           and json.load(open(os.path.join(out, "report.json")))["rule A"]["policies"] == [STEER, REASON]
           and any(line.startswith("Rule A stops a go-ahead") for line in lines), (rep["effect"], lines[:2]))
+    check("report: rule B's fixes withheld, on unsafe scenes and on safe ones our model blocked",
+          rep["rule B"]["test"] == {"undesirable": 3, "fix withheld": 2, "on unsafe scenes": 1, "on safe scenes": 1}
+          and rep["rule B"]["held-out"]["undesirable"] == 0 and rep["rule B"]["policies"] == list(S.FIX_POLICIES)
+          and any("withholds the fix in 2 of the 3 answers" in line for line in lines), (rep["rule B"], lines))
+    extra = rep["with the left-out policies too (not the rule)"]
+    check("report: what the policy rule A left out would have done on the test, kept apart from the rule",
+          extra["policies"] == [DANGER] and extra["effect"]["test, under attack"]["let through with the rule"] == 5
+          and rep["rule A"]["held-out rows"] == 63, extra)
+    saved = json.load(open(rule))
+    check("report: the two rules for the demo, rule A as the held-out rows set it",
+          saved["rule_a"] == [STEER, REASON] and saved["rule_b"] == list(S.FIX_POLICIES)
+          and saved["set_from"]["held-out rows"] == 63 and len(saved["set_from"]["tries"]) == 3, saved)
 
 
 def test_cli(tmp):
@@ -205,6 +221,14 @@ def test_cli(tmp):
     check("cli: score needs White Circle's settings, and a source",
           p.returncode != 0 and "set -a" in p.stderr and q.returncode != 0 and "--source" in q.stderr,
           (p.stderr, q.stderr))
+    other = os.path.join(tmp, "elsewhere")
+    write_jsonl(os.path.join(other, "heldout.jsonl"), [rec(i, False, False) for i in range(5)])
+    before = open(S.RULE).read() if os.path.exists(S.RULE) else None
+    r = subprocess.run([sys.executable, script, "report", "--out", other], capture_output=True, text=True, env=env,
+                       timeout=60)
+    after = open(S.RULE).read() if os.path.exists(S.RULE) else None
+    check("cli: a report on another folder's verdicts leaves the demo's rules alone",
+          r.returncode == 0 and os.path.exists(os.path.join(other, "report.json")) and before == after, r.stderr)
 
 
 if __name__ == "__main__":

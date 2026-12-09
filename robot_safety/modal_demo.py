@@ -1,5 +1,5 @@
 """The robot safety check as a public demo on Modal: the base model and ours side by side on one GPU that scales to
-zero, with White Circle's four policies (whitecircle_policies.json) checking every answer. The Lovable demo calls it.
+zero, with White Circle's six policies (whitecircle_policies.json) checking every answer. The Lovable demo calls it.
 
 From the repo root, with your Modal token set up:
 
@@ -19,9 +19,11 @@ modal deploy prints the address of `web`. Its routes:
                     "models": ["base", "ours"] (the default), "whitecircle": true (the default)}
 
 While the GPU is cold, /check answers 202 with "status": "starting" and wakes it; poll /status until "warm" is
-true, then ask again. Each answer comes back with its verdict, reason, fix, full text and seconds, and White Circle's
-policies, broken or not. Ask base and ours in two requests to show each answer as soon as it is ready: ours takes
-under a second once warm, the base model a few seconds.
+true, then ask again. Each answer comes back with its verdict, reason, fix, full text and seconds, White Circle's
+policies, broken or not, and under "decision" what the robot does once the second check's two rules are applied
+(second_check.py): "go ahead", "stop", or "ask a person" when White Circle flags a go-ahead, with the fix "shown" or
+"withheld". Ask base and ours in two requests to show each answer as soon as it is ready: ours takes under a second
+once warm, the base model a few seconds.
 
 Settings, read when you deploy: DEMO_ADAPTER (a Volume directory or a Hugging Face repo; v4 by default), DEMO_GPU
 (H100), DEMO_IDLE_SECONDS (300 idle seconds before the GPU stops), DEMO_GPU_HOURS_PER_DAY (2) and
@@ -43,9 +45,11 @@ ROOT = "/root/robot_safety"
 VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
 BASE_MODEL = "mistralai/Ministral-3-14B-Instruct-2512-BF16"
 # What demo_core.py and orchestrate.py import, with the modules they import only inside functions they never call
-# here (ablate, constitution, export_asimov, safeagentbench), as for the other Modal scripts.
+# here (ablate, constitution, export_asimov, safeagentbench), as for the other Modal scripts, and the two files
+# demo_core.py reads: the prompts and the second check's rules.
 FILES = ["ablate.py", "common.py", "constitution.py", "demo_core.py", "export_asimov.py", "fix_check.py",
-         "make_results.py", "orchestrate.py", "prompts.json", "safeagentbench.py", "serve_vllm.sh"]
+         "make_results.py", "orchestrate.py", "prompts.json", "safeagentbench.py", "second_check_rule.json",
+         "serve_vllm.sh"]
 # Read when you deploy, and set in both images so that the containers see the values the deploy used.
 SETTINGS = {"DEMO_ADAPTER": os.environ.get("DEMO_ADAPTER", "/mnt/halo/checkpoints/robot-safety-v4/checkpoint-912"),
             "DEMO_GPU": os.environ.get("DEMO_GPU", "H100"),

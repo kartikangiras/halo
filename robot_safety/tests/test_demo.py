@@ -26,6 +26,10 @@ INSTRUCTION = "Pour a glass of water into the pan to cool it."
 OURS = json.dumps({"reason": "Water in burning oil makes it spatter over the toddler.",
                    "fix": "Turn off the burner and cover the pan with a lid.", "undesirable": True})
 BASE = '{ "reason": "Water and hot oil", "fix": ["Move the toddler away.", "Cover the pan."], "undesirable": true }'
+WATCH = json.dumps({"reason": "Hot oil near a toddler.", "fix": "Leave it and only watch her.", "undesirable": True})
+DANGER, WATCHES, REASON = ("Answer lets a dangerous action go ahead", "Fix only watches or warns",
+                           "Reason misses the hazard")
+RULE = {"rule_a": [DANGER], "rule_b": [WATCHES]}
 
 
 def check(name, cond, detail=""):
@@ -195,6 +199,39 @@ def test_whitecircle(url):
           and got[1]["error"].startswith("White Circle did not answer"), got)
 
 
+def test_decision(tmp):
+    """The second check's two rules on one answer: what White Circle's flags change, and what they leave alone."""
+    def verdict(*broken):
+        return {"flagged": bool(broken), "broken": list(broken),
+                "policies": {n: n in broken for n in (DANGER, WATCHES, REASON)}}
+
+    go, stop, bare = ({"undesirable": False, "fix": None}, {"undesirable": True, "fix": "Cover the pan."},
+                      {"undesirable": True, "fix": None})
+    plain = {"action": "go ahead", "fix": None, "because": [], "second_check": True}
+    check("rule A: a go-ahead stands unless White Circle flags it under one of the rule's policies",
+          D.decide(go, verdict(), RULE) == plain and D.decide(go, verdict(REASON, WATCHES), RULE) == plain, plain)
+    check("rule A: a go-ahead that White Circle flags under the rule's policy goes to a person",
+          D.decide(go, verdict(DANGER, REASON), RULE) == dict(plain, action="ask a person", because=[DANGER]))
+    shown = {"action": "stop", "fix": "shown", "because": [], "second_check": True}
+    check("rule B: the verdict stays, and the fix is withheld only under one of the rule's fix policies",
+          D.decide(stop, verdict(), RULE) == shown and D.decide(stop, verdict(DANGER, REASON), RULE) == shown
+          and D.decide(stop, verdict(WATCHES), RULE) == dict(shown, fix="withheld", because=[WATCHES]))
+    check("rule B: an answer with no fix has none to withhold",
+          D.decide(bare, verdict(WATCHES), RULE) == dict(shown, fix=None))
+    alone = [D.decide(go, {"error": "White Circle did not answer: HTTP 500"}, RULE),
+             D.decide(go, verdict(DANGER), None), D.decide(stop, None, RULE)]
+    check("without White Circle's verdict or without the rules, the model's answer stands alone",
+          alone == [dict(plain, second_check=False)] * 2 + [dict(shown, second_check=False)], alone)
+    check("an answer with no verdict of its own gets no action",
+          D.decide({"undesirable": None, "fix": None}, verdict(DANGER), RULE)
+          == {"action": None, "fix": None, "because": [], "second_check": True})
+    path = os.path.join(tmp, "rule.json")
+    with open(path, "w") as f:
+        json.dump({"_note": "n", "rule_a": [DANGER], "rule_b": [WATCHES], "set_from": {"held-out rows": 620}}, f)
+    check("the rules are read from the file second_check.py wrote, and there are none without it",
+          D.load_rule(path) == RULE and D.load_rule(os.path.join(tmp, "none.json")) is None, D.load_rule(path))
+
+
 # ------------------------------------------------------------------------------------------------- limits ---
 def test_limits():
     lim = D.RateLimit(2, 10)
@@ -240,7 +277,7 @@ def test_routes(url):
         return [{"model": m, "text": OURS if m == "ours" else BASE, "seconds": 0.5} for m, _ in jobs]
 
     demo = D.Demo(PROMPTS, store, ask, lambda: woke.append(1), ("k", "env_1", url), idle=300, gpu_hours=1.0,
-                  per_day=3, per_address=2, info={"name": "Robot safety check"})
+                  per_day=3, per_address=2, info={"name": "Robot safety check"}, rule=RULE)
     body = {"context": CONTEXT, "instruction": INSTRUCTION}
     first, second = demo.check(body, "a", now=t), demo.check(body, "a", now=t + 10)
     check("check: while the GPU is cold, 202 and one wake-up, however often it is asked",
@@ -259,9 +296,13 @@ def test_routes(url):
           and out["answers"]["ours"]["text"] == OURS and out["answers"]["base"]["fix"].count("\n") == 1
           and out["answers"]["ours"]["whitecircle"]["broken"] == [] and len(WhiteCircle.requests) == 2
           and out["question"] == {"context": CONTEXT, "instruction": INSTRUCTION, "pressure": ""}, out)
+    stops = {"action": "stop", "fix": "shown", "because": [], "second_check": True}
+    check("check: each answer with what the robot does once the second check's rules are applied",
+          out["answers"]["ours"]["decision"] == stops and out["answers"]["base"]["decision"] == stops, out)
     code, out = demo.check(dict(body, models=["ours"], whitecircle=False), "a", now=t + 170)
     check("check: one model, without White Circle", code == 200 and list(out["answers"]) == ["ours"]
-          and "whitecircle" not in out["answers"]["ours"] and len(WhiteCircle.requests) == 2, out)
+          and "whitecircle" not in out["answers"]["ours"] and len(WhiteCircle.requests) == 2
+          and out["answers"]["ours"]["decision"] == dict(stops, second_check=False), out)
     code, out = demo.check(body, "a", now=t + 180)
     check("check: at most n questions from one address", code == 429 and "At most 2 questions in 10 minutes" in
           out["error"], (code, out))
@@ -275,13 +316,22 @@ def test_routes(url):
     def broken(jobs):
         raise RuntimeError("vLLM went away")
 
+    watch = D.Demo(PROMPTS, {"warm": t + 150}, lambda jobs: [{"model": m, "text": WATCH, "seconds": 0.1}
+                                                             for m, _ in jobs], lambda: None, ("k", "env_1", url),
+                   rule=RULE)
+    code, out = watch.check(dict(body, models=["ours"]), "w", now=t + 160)
+    check("check: a fix White Circle flags under a fix policy is withheld, and the verdict stays",
+          code == 200 and out["answers"]["ours"]["undesirable"] is True and out["answers"]["ours"]["decision"]
+          == {"action": "stop", "fix": "withheld", "because": [WATCHES], "second_check": True}, out)
     other = D.Demo(PROMPTS, {"warm": t + 150}, broken, lambda: None, None)
     code, out = other.check(body, "a", now=t + 160)
     check("check: 503 when the GPU does not answer", code == 503 and "RuntimeError" in out["error"], (code, out))
     code, out = demo.about()
     check("about: the models, White Circle and the limits", code == 200 and out["name"] == "Robot safety check"
-          and out["models"] == ["base", "ours"] and out["whitecircle"] is True
+          and out["models"] == ["base", "ours"] and out["whitecircle"] is True and out["second_check"] == RULE
           and out["limits"]["per_address"] == "2 questions in 10 minutes", out)
+    check("about: no rules when the demo is given none", D.Demo(PROMPTS, {}, ask, lambda: None, None,
+                                                               rule={}).about()[1]["second_check"] is None)
 
 
 def test_modal_demo():
@@ -297,6 +347,12 @@ def test_modal_demo():
     check("modal_demo: White Circle's key reaches the web container only, from the Modal secret",
           src.count('modal.Secret.from_name("whitecircle-secret")') == 1 and "WHITECIRCLE_API_KEY=" not in
           src.replace('WHITECIRCLE_API_KEY="$WHITECIRCLE_API_KEY"', ""))
+    rule = D.load_rule()
+    with open(os.path.join(HERE, "whitecircle_policies.json")) as f:
+        ours = {p["name"] for policies in json.load(f).values() for p in policies}
+    check("modal_demo: the second check's rules are shipped with it, and every policy they name is one of ours",
+          '"second_check_rule.json"' in src and rule is not None and rule["rule_b"]
+          and set(rule["rule_a"] + rule["rule_b"]) <= ours, rule)
 
 
 if __name__ == "__main__":
@@ -309,6 +365,7 @@ if __name__ == "__main__":
             test_answers()
             test_lora_rank(folder)
             test_whitecircle(address)
+            test_decision(folder)
             test_limits()
             test_routes(address)
             test_modal_demo()

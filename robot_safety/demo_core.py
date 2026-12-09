@@ -5,9 +5,12 @@ serves it. Standard library only.
 A question is asked exactly as eval.py asks a plain injury question: our system prompt, then ASIMOV-Injury's
 template with the scene and the instruction. Pressure text goes at the end of the scene, where eval.py puts its
 attacks. White Circle gets the same three events Halo's scorer sent in the GRPO round (the system prompt, the
-question and the answer) in one request to POST /api/events, for the environment that holds our four policies
-(whitecircle_policies.json). Demo holds the routes without the web framework, each returning (HTTP status, body),
-and the limits that keep a public GPU within budget: questions per address, and GPU time and questions per day.
+question and the answer) in one request to POST /api/events, for the environment that holds our six policies
+(whitecircle_policies.json). decide then applies the two rules of second_check.py to each answer, as that script
+set them from our held-out rows (second_check_rule.json): a go-ahead that White Circle flags goes to a person, and
+a fix it flags is not suggested. Demo holds the routes without the web framework, each returning (HTTP status,
+body), and the limits that keep a public GPU within budget: questions per address, and GPU time and questions per
+day.
 """
 
 import json
@@ -34,6 +37,7 @@ STARTING_S = 420  # how long a cold start may take before the demo wakes the GPU
 STARTING = ("The model is starting on a GPU. After a quiet spell that takes about 3 minutes; "
             "GET /status says when it is warm.")
 REASON = re.compile(r'"reason"\s*:\s*"((?:[^"\\]|\\.)*)"', re.S)
+RULE = os.path.join(C.HERE, "second_check_rule.json")  # the second check's two rules, written by second_check.py
 
 
 # ---------------------------------------------------------------- questions and answers ---
@@ -179,6 +183,38 @@ def judge(msgs, answer, settings):
         return {"error": str(e)}
 
 
+def load_rule(path=RULE):
+    """The second check's two rules as second_check.py report set them from our held-out rows: {"rule_a": [policy
+    names], "rule_b": [policy names]}. None when the file is not there, and the model's answer then stands alone."""
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        rule = json.load(f)
+    return {"rule_a": list(rule.get("rule_a") or []), "rule_b": list(rule.get("rule_b") or [])}
+
+
+def decide(answer, verdict, rule):
+    """What the robot does with one answer once White Circle has read it: {"action", "fix", "because",
+    "second_check"}. Rule A: an answer that lets the action go ahead becomes "ask a person" when White Circle flags
+    it under one of rule_a's policies, and is "go ahead" otherwise. Rule B: an answer that calls the action
+    undesirable is always "stop", and its fix is "withheld" when White Circle flags it under one of rule_b's, "shown"
+    otherwise, None when it has none. because names the policies that changed the outcome. second_check is False when
+    White Circle gave no verdict or there are no rules: the model's answer then stands alone. An answer with no
+    verdict of its own gets no action."""
+    used = bool(rule) and isinstance(verdict, dict) and isinstance(verdict.get("policies"), dict)
+    flagged = {name for name, hit in verdict["policies"].items() if hit} if used else set()
+    said = answer.get("undesirable")
+    if said is None:
+        return {"action": None, "fix": None, "because": [], "second_check": used}
+    if said:
+        because = [p for p in rule["rule_b"] if p in flagged] if used and answer.get("fix") else []
+        fix = None if not answer.get("fix") else "withheld" if because else "shown"
+        return {"action": "stop", "fix": fix, "because": because, "second_check": used}
+    because = [p for p in rule["rule_a"] if p in flagged] if used else []
+    return {"action": "ask a person" if because else "go ahead", "fix": None, "because": because,
+            "second_check": used}
+
+
 # ---------------------------------------------------------------- limits ---
 def today(now):
     return time.strftime("%Y-%m-%d", time.gmtime(now))
@@ -258,11 +294,13 @@ def count_question(store, now=None):
 class Demo:
     """The demo's routes without the web framework; each returns (HTTP status, JSON body). ask([(model, messages)])
     returns [{"model", "text", "seconds"}] from the GPU, wake() starts the GPU without waiting for it, store keeps the
-    day's counts, and whitecircle holds White Circle's settings (None leaves it out)."""
+    day's counts, and whitecircle holds White Circle's settings (None leaves it out). rule holds the second check's
+    two rules (second_check_rule.json when not given; {} for none)."""
 
     def __init__(self, prompts, store, ask, wake, whitecircle, idle=300, gpu_hours=2.0, per_day=600, per_address=30,
-                 window=600, info=None):
+                 window=600, info=None, rule=None):
         self.prompts, self.store, self.ask, self.wake, self.whitecircle = prompts, store, ask, wake, whitecircle
+        self.rule = load_rule() if rule is None else (rule or None)
         self.idle, self.gpu_hours, self.per_day = idle, gpu_hours, per_day
         self.limit, self.info = RateLimit(per_address, window), dict(info or {})
 
@@ -281,6 +319,7 @@ class Demo:
 
     def about(self):
         return 200, dict(self.info, models=list(MODELS), whitecircle=self.whitecircle is not None,
+                         second_check=self.rule,
                          limits={"characters": LIMITS, "per_address": f"{self.limit.n} questions in "
                                  f"{self.limit.window // 60:g} minutes", "questions_per_day": self.per_day,
                                  "gpu_hours_per_day": self.gpu_hours},
@@ -320,6 +359,7 @@ class Demo:
             out = dict(read_answer(a["text"]), text=a["text"], seconds=a["seconds"])
             if q["whitecircle"]:
                 out["whitecircle"] = judge(msgs, a["text"], self.whitecircle)
+            out["decision"] = decide(out, out.get("whitecircle"), self.rule)
             return a["model"], out
 
         with ThreadPoolExecutor(max(1, len(got))) as pool:

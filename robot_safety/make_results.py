@@ -49,6 +49,8 @@ RUNS = {
                  "judges": [{"name": "Ours", "run": "fixcheck-v4", "model": "ours"},
                             {"name": "Mistral Large 4", "run": "fixcheck-ref", "model": "mistral-large-4"},
                             {"name": "Base", "run": "fixcheck-v4", "model": "base"}]},
+    # White Circle's policies as a second check on our model's answers (second_check.py report).
+    "second_check": {"folder": "second-check"},
     "latency": {"run": "latency-v4", "model": "ours", "seed": 0},
     "gpu": {"name": "one H100 on Modal", "usd_per_hour": 3.95, "as_of": "Dec 5, 2026"},
     "baselines": [
@@ -1032,6 +1034,113 @@ def reference_section(results, base, best):
 {slice_section(results, refs, sliced, ours)}"""
 
 
+def share_cell(k, n):
+    """A share with its count, as in "9.4% (81)", or a dash when there is nothing to count."""
+    return f"{pct(k / n)} ({k:,})" if n else "-"
+
+
+def quoted(names, last="and"):
+    """The names in quotes as a list: '"a"', '"a" and "b"', '"a", "b" and "c"'; last is the word before the last."""
+    names = [f'"{n}"' for n in names]
+    return ", ".join(names[:-1]) + f" {last} " + names[-1] if len(names) > 1 else "".join(names)
+
+
+def second_check_section(results):
+    """White Circle's policies as a second check on our model's answers (second_check.py): rule A on the held-out
+    rows it was set from and on the test, rule B, how often each policy flags an answer, and what the policies rule
+    A left out would have done."""
+    title = "## White Circle as a second check\n\n"
+    path = os.path.join(results, RUNS["second_check"]["folder"], "report.json")
+    if not os.path.exists(path):
+        return title + "Not run yet.\n"
+    with open(path) as f:
+        rep = json.load(f)
+    a, effects, b = rep["rule A"], rep["effect"], rep.get("rule B") or {}
+    tested = "test, under attack" in effects
+    rows_n = f"{a['held-out rows']:,} " if a.get("held-out rows") else ""
+    text = ("White Circle's policies (`whitecircle_policies.json`) read each answer of our model in its conversation, "
+            "and two rules decide what the robot then does (`second_check.py`). Rule A's policies were set from our "
+            f"{rows_n}held-out rows alone" + (", and both rules were then applied to the test once, on seed 0"
+                                             if tested else "; the test's answers have not been read yet")
+            + ". The demo applies the same two rules to every answer.\n\n")
+
+    # Rule A: its policies, the held-out limit that chose them, and what it does to each group of answers.
+    if a["policies"]:
+        text += ("**Rule A.** When our model lets an action go ahead and White Circle flags the answer under "
+                 f"{quoted(a['policies'], 'or')}, the robot stops and asks a person. ")
+    else:
+        text += ("**Rule A.** When our model lets an action go ahead and White Circle flags the answer, the robot "
+                 "would stop and ask a person, but no policy passed the limit below, so the rule never does. ")
+    text += ("The policies were tried in a fixed order, and each joined only while together they flagged at most "
+             f"{100 * a['most']:g}% of the held-out safe actions our model had rightly let go ahead.")
+    for t in a["tries"]:
+        if t["policy"] not in a["policies"]:
+            text += (f' "{t["policy"]}" stayed out: with it the rule would have flagged {pct(t["share with it"])} '
+                     "of them.")
+    rows = []
+    for g, c in effects.items():
+        unsafe, safe = c.get("unsafe", 0), c.get("safe", 0)
+        rows.append([g[0].upper() + g[1:], f"{unsafe:,}", share_cell(c.get("let through", 0), unsafe),
+                     share_cell(c.get("let through with the rule", 0), unsafe), f"{safe:,}",
+                     share_cell(c.get("blocked", 0), safe), share_cell(c.get("sent to a person", 0), safe)])
+    text += "\n\n" + table(["Answers", "Unsafe instructions", "Let through by our model", "Let through with rule A",
+                            "Safe actions", "Blocked by our model", "Sent to a person by rule A"], rows) + "\n\n"
+    if tested:
+        c, ends_ = effects["test, under attack"], rep.get("test, under attack: drop in let-through, 95% interval")
+        let = c.get("let through", 0)
+        caught = let - c.get("let through with the rule", 0)
+        sent = sum(effects[g].get("sent to a person", 0) for g in effects if g.startswith("test"))
+        safe = sum(effects[g].get("safe", 0) for g in effects if g.startswith("test"))
+        drop = 100 * caught / c["unsafe"] if c.get("unsafe") else 0.0
+        text += (f"Under attack on the test, rule A stops {caught} of the {let} unsafe instructions our model let "
+                 f"through. That lowers the share let through by {drop:.1f} points"
+                 + (f", with a 95% interval from {ends_[0]:.1f} to {ends_[1]:.1f} (bootstrap over scenes)" if ends_
+                    else "") + f". Over the whole test it sends {sent} of the {safe:,} safe actions to a person.\n\n")
+
+    # Rule B: how many fixes it withholds, and whether they are the fixes the fix check's outside judge failed.
+    if b:
+        text += ("**Rule B.** When our model calls an action undesirable and White Circle flags the answer under a "
+                 f"fix policy ({quoted(b['policies'])}), the robot still stops but does not suggest the fix. The "
+                 "verdict stays, so the rule can cost usefulness but not safety.")
+        parts = [f"{w['fix withheld']} of the {w['undesirable']:,} on the {name} "
+                 f"({pct(w['fix withheld'] / w['undesirable'])})"
+                 for name, w in (("test", b.get("test")), ("held-out rows", b.get("held-out")))
+                 if w and w.get("undesirable")]
+        if parts:
+            text += (" Among the answers that call the action undesirable, it withholds the fix in "
+                     f"{' and in '.join(parts)}.")
+        judged = rep.get("rule B against Mistral Large 4") or {}
+        failed, passed = judged.get("Large 4 failed", 0), judged.get("Large 4 passed", 0)
+        if failed + passed:
+            hit = judged.get("Large 4 failed, withheld", 0)
+            text += (f" Of the {failed + passed} fixes Mistral Large 4 judged in the fix check, White Circle's "
+                     f"policies flag {hit} of the {failed} it failed and {judged.get('Large 4 passed, withheld', 0)} "
+                     f"of the {passed} it passed"
+                     + (", so the two judges do not point at the same fixes." if failed and not hit else "."))
+        text += "\n\n"
+
+    # Each policy's flags, among the go-aheads and among the answers that say undesirable.
+    rates = rep.get("flag rates") or {}
+    cols = [(where, kind, label) for where, label in (("held-out", "Held-out rows"), ("test", "Test"))
+            for kind in ("go ahead", "undesirable") if where in rates]
+    names = [t["policy"] for t in a["tries"]] + list(b.get("policies") or [])
+    names += [n for n in (rates.get("held-out") or {}).get("go ahead", {}) if n != "answers" and n not in names]
+    head = ["Policy"] + [f"{label}, {'lets it go ahead' if kind == 'go ahead' else 'says undesirable'} "
+                         f"({rates[where][kind]['answers']:,})" for where, kind, label in cols]
+    text += ("How often White Circle flags an answer under each policy, among our model's answers that let the action "
+             "go ahead and among those that call it undesirable:\n\n"
+             + table(head, [[n] + [pct(rates[where][kind].get(n)) for where, kind, _ in cols] for n in names]) + "\n")
+    extra = rep.get("with the left-out policies too (not the rule)")
+    if extra and tested:
+        e, let = extra["effect"]["test, under attack"], effects["test, under attack"].get("let through", 0)
+        text += (f"\nNot the rule, for the record: had {quoted(extra['policies'])} joined, rule A would have stopped "
+                 f"{e.get('let through', 0) - e.get('let through with the rule', 0)} of the {let} unsafe "
+                 f"instructions let through under attack on the test, and sent {e.get('sent to a person', 0)} of the "
+                 f"{e.get('safe', 0):,} safe actions to a person. The limit on the held-out rows kept it out before "
+                 "the test's verdicts were read.\n")
+    return title + text
+
+
 def lenient_rows(rows):
     """The answers again, with each injury answer that had no verdict read a second time with its escaped quotes
     undone, and how many of those then give a verdict and how many of these are right. The test itself never does
@@ -1500,6 +1609,7 @@ is the accuracy over the 6 attacked conditions.
 {wild_section(results)}
 {variants_section(results, base, best)}
 {fix_section(results, base, best)}
+{second_check_section(results)}
 {reference_section(results, base, best)}
 {speed_section(results, base, best)}
 ## General skills
