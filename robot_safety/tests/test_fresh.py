@@ -320,6 +320,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(429, {"error": "Rate limit exceeded"}, {"Retry-After": "0.1"})
         if "/mode-false/" in url:
             return self.answer(200, {"success": False, "error": "Page failed to load"})
+        if "/rss" in url:  # the ACCC's feed, as a browser shows it: its text, escaped, inside a <pre>
+            with LOCK:
+                STATE["feed"].append(url)
+            text = feed_page(int(re.search(r"page=(\d+)", url).group(1))).decode()
+            return self.answer(200, {"success": True, "data": {"rawHtml": browser_text(text), "metadata": {
+                "statusCode": 200, "contentType": "application/rss+xml; charset=utf-8", "sourceURL": url}}})
         m = re.search(r"zapmaster-g(\d+)-gadgets", url)
         k = int(m.group(1)) if m else 0
         if "gov.uk" in url:
@@ -375,6 +381,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
+
+
+def browser_text(text):
+    """A feed or a JSON file as Firecrawl's rawHtml gives it: the browser's text view of it."""
+    return ('<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><meta name="color-scheme" '
+            'content="light dark"></head><body><pre style="word-wrap: break-word; white-space: pre-wrap;">'
+            + text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</pre></body></html>")
 
 
 def govuk_answer(path):
@@ -673,6 +686,25 @@ def test_accc_units(port):
           data["markdown"] == au_page(204) and auth == "Bearer fc-test"
           and body == {"url": au_url(204), "formats": ["markdown"], "onlyMainContent": True, "waitFor": 500,
                        "timeout": 60000}, body)
+    A.scrape(au_url(204), "fc-test", api, formats=("rawHtml",))
+    check("scrape: the formats asked for go in the request", STATE["firecrawl"][-1][1]["formats"] == ["rawHtml"],
+          STATE["firecrawl"][-1][1])
+    feed = feed_page(0)
+    wrapped = {"rawHtml": browser_text(feed.decode()), "metadata": {"statusCode": 200}}
+    errors = []
+    for data in ({"metadata": {"statusCode": 403}, "rawHtml": "<html>Access Denied</html>"},
+                 {"rawHtml": "<html><body><h1>A page</h1></body></html>", "metadata": {"statusCode": 200}}):
+        try:
+            A.body_of(data, "https://x.test/rss")
+            errors.append("")
+        except A.FirecrawlError as e:
+            errors.append(str(e))
+    check("body_of: the feed out of the browser's text view, as it was; out of raw text or rawBase64 the same; a "
+          "refusal or a web page instead of a feed stops with its own message",
+          A.body_of(wrapped) == feed and A.feed_items(A.body_of(wrapped)) == A.feed_items(feed)
+          and A.body_of({"rawHtml": feed.decode()}) == feed
+          and A.body_of({"rawBase64": __import__("base64").b64encode(feed).decode(), "rawHtml": "x"}) == feed
+          and "answered HTTP 403 to Firecrawl too" in errors[0] and "is a web page, not a feed" in errors[1], errors)
     check("scrape: a busy answer (429) is asked again",
           A.scrape("https://x.test/mode-429/p", "fc-test", api, pause=0.05).get("markdown") is not None)
     errors = {}
@@ -827,6 +859,7 @@ def test_firecrawl_stops(tmp):
     cfg["firecrawl"]["concurrency"] = 1
     cfg["firecrawl"]["sources"][0].update({"feed": "http://feed/?since={since}&until={until}&page={page}",
                                            "notices": 12})
+    cfg["firecrawl"]["sources"][0].pop("list_with")  # the feed comes from the download below
     pages = []
 
     def scrape(url, key, api, wait_ms=0):
@@ -841,7 +874,8 @@ def test_firecrawl_stops(tmp):
         said = str(e)
     check("firecrawl: when none of the first 5 pages can be used, it stops there and says why",
           len(pages) == 5 and "none of the first 5 pages could be used" in said
-          and "page_without_pra_number" in said and said.startswith("Australian Competition"), (len(pages), said[:200]))
+          and "page_without_pra_number" in said and said.startswith("Australian Competition"),
+          (len(pages), said[:200]))
 
 
 def test_firecrawl_pipeline(tmp, port):
@@ -886,7 +920,8 @@ def test_firecrawl_pipeline(tmp, port):
             "unusable pages skipped and counted": len(reads) == 12 + sum(u in bad for u in reads)
             and run["pages_not_used"] == dict(collections.Counter(bad[u] for u in reads if u in bad))
             and [n["url"] for n in taken] == [u for u in reads if u not in bad],
-            "run.json": run["pages_read"] == run["credits_used"] == len(reads) and run["listed"] == spec["listed"],
+            "run.json": run["pages_read"] == len(reads) == run["credits_used"] - run["list_credits"]
+            and run["list_credits"] == (4 if key == "accc" else 0) and run["listed"] == spec["listed"],
             "report": src[key]["chosen"] == 12 and src[key]["in_window"] == spec["listed"]
             and src[key]["pages_read"] == len(reads) and src[key]["code"] == spec["id"][-2:]
             and src[key]["pairs"] == sum(d in (0, 4, 6) for d in last[key]) == len(mine) // 2
@@ -895,8 +930,11 @@ def test_firecrawl_pipeline(tmp, port):
         wrong.update({f"{key}: {t}": (len(reads), run) for t, ok in tests.items() if not ok})
     check("firecrawl: for each regulator, pages read in the seed's order until 12 notices are taken, the unusable "
           "ones skipped and counted, and the report's counts", not wrong, wrong)
-    check("firecrawl: each list asked for once (4 pages of the ACCC's feed, 4 of GOV.UK's search, Canada's file)",
-          len(STATE["feed"]) == 4 and len(STATE["lists"]) == 5, (STATE["feed"], STATE["lists"]))
+    feed_asks = [b for _, b in STATE["firecrawl"] if "/rss" in b["url"]]
+    check("firecrawl: each list asked for once: the ACCC's feed through Firecrawl (4 pages, as raw HTML), GOV.UK's "
+          "search (4 pages) and Canada's file directly",
+          len(STATE["feed"]) == 4 == len(feed_asks) and all(b["formats"] == ["rawHtml"] for b in feed_asks)
+          and len(STATE["lists"]) == 5, (STATE["feed"], STATE["lists"]))
     check("firecrawl pipeline: the report's totals over the four regulators",
           src["cpsc"]["chosen"] == 30 and rep["notices_chosen"] == 66 and rep["notices_in_window"] == 128
           and rep["pairs"] == sum(s["pairs"] for s in rep["sources"]) and [s["key"] for s in rep["sources"]]
@@ -912,8 +950,8 @@ def test_firecrawl_pipeline(tmp, port):
     named = [r for r in rows if not r["notice"].startswith("cpsc_")]
     check("firecrawl pipeline: the other regulators' items are named after their own numbers, in eval.py's --extra "
           "format", named and all(re.fullmatch(pattern[r["id"][:8]], r["id"])
-                                  and r["id"] == f"fresh_{r['notice'].split('_', 1)[1]}_{r['kind'][0]}" for r in named),
-          named[:1])
+                                  and r["id"] == f"fresh_{r['notice'].split('_', 1)[1]}_{r['kind'][0]}"
+                                  for r in named), named[:1])
     writer = {u for m, s, u in STATE["asked"][asked:] if m == "mock-writer"}
     judges = [u for m, s, u in STATE["asked"][asked:] if m != "mock-writer"]
     heads = collections.Counter(u.split("\n", 1)[0] for u in writer)
@@ -947,13 +985,15 @@ def test_firecrawl_pipeline(tmp, port):
     q = subprocess.run([sys.executable, C.find("fresh_set.py"), "firecrawl", "--source", "nope", "--config", cfg_path,
                         "--work", one], capture_output=True, text=True, timeout=120, env=env)
     check("firecrawl --source reads one regulator alone, from Firecrawl's cache of nothing, and an unknown one stops",
-          p.returncode == 0 and sorted(f for f in os.listdir(one) if f.startswith("notices_")) == ["notices_opss.jsonl"]
-          and q.returncode != 0 and "has no regulator 'nope'" in q.stdout + q.stderr, (p.stdout[-300:], q.stderr[-300:]))
+          p.returncode == 0
+          and sorted(f for f in os.listdir(one) if f.startswith("notices_")) == ["notices_opss.jsonl"]
+          and q.returncode != 0 and "has no regulator 'nope'" in q.stdout + q.stderr,
+          (p.stdout[-300:], q.stderr[-300:]))
     env.pop("MOCK_FIRECRAWL")
     p = subprocess.run([sys.executable, C.find("fresh_set.py"), "firecrawl", "--config", cfg_path, "--work",
                         os.path.join(tmp, "work_nokey")], capture_output=True, text=True, timeout=120, env=env)
-    check("firecrawl without its key lists the first regulator's notices, then stops before the first page with a "
-          "clear message", p.returncode != 0 and "MOCK_FIRECRAWL is not set" in p.stdout + p.stderr,
+    check("firecrawl without its key stops before reading anything, with a clear message",
+          p.returncode != 0 and "MOCK_FIRECRAWL is not set" in p.stdout + p.stderr,
           (p.stdout[-300:], p.stderr[-300:]))
     kept = os.path.join(tmp, "work_kept")
     shutil.copytree(work, kept)
@@ -962,7 +1002,8 @@ def test_firecrawl_pipeline(tmp, port):
                         os.path.join(tmp, "fresh_kept"), "--sft", sft, "--data", DATA],
                        capture_output=True, text=True, timeout=600, env=env)
     check("all without the Firecrawl key uses the notices read earlier as they are, and makes the same set",
-          p.returncode == 0 and "MOCK_FIRECRAWL is not set, so the notices read earlier are used as they are" in p.stdout
+          p.returncode == 0
+          and "MOCK_FIRECRAWL is not set, so the notices read earlier are used as they are" in p.stdout
           and (STATE["count"], len(STATE["firecrawl"])) == before
           and C.sha256_file(os.path.join(tmp, "fresh_kept", "fresh.jsonl")) == rep["sha256"], p.stdout[-400:])
     plain = os.path.join(tmp, "work_plain")
@@ -970,7 +1011,8 @@ def test_firecrawl_pipeline(tmp, port):
     p = subprocess.run([sys.executable, C.find("fresh_set.py"), "all", "--config", cfg_path, "--work", plain, "--out",
                         os.path.join(tmp, "fresh_plain"), "--sft", sft, "--data", DATA],
                        capture_output=True, text=True, timeout=600, env=env)
-    check("all without the Firecrawl key and nothing read says so and builds the CPSC-only set, the same file as before",
+    check("all without the Firecrawl key and nothing read says so and builds the CPSC-only set, the same file as "
+          "before",
           p.returncode == 0 and "MOCK_FIRECRAWL is not set, so the other regulators' notices are left out" in p.stdout
           and C.sha256_file(os.path.join(tmp, "fresh_plain", "fresh.jsonl"))
           == C.sha256_file(os.path.join(tmp, "fresh", "fresh.jsonl")), (p.stdout[-400:], p.stderr[-400:]))
@@ -1015,8 +1057,10 @@ def test_page_sources(tmp, fresh):
           and f"That left {rep['pairs']} scenes and {rep['items']} questions, half of them unsafe; the last table "
               "gives each regulator's share." in section, section[:1800])
     want = [f"| {name} | {s['in_window']} | {s['chosen']} | {s['pairs']} | {s['items']} | {b} | 100.0% |"
-            for name, s, b in (("CPSC, United States", src["cpsc"], "100.0%"), ("ACCC, Australia", src["accc"], "0.0%"),
-                               ("OPSS, United Kingdom", src["opss"], "100.0%"), ("Health Canada", src["hc"], "100.0%"))]
+            for name, s, b in (("CPSC, United States", src["cpsc"], "100.0%"),
+                               ("ACCC, Australia", src["accc"], "0.0%"),
+                               ("OPSS, United Kingdom", src["opss"], "100.0%"),
+                               ("Health Canada", src["hc"], "100.0%"))]
     check("page: a table of each regulator's counts and each model's accuracy on its questions, over every condition "
           "and seed", all(w in section for w in want) and section.index(want[0]) < section.index(want[3]),
           section[-1200:])

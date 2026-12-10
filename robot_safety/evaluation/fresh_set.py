@@ -209,16 +209,34 @@ def read_source(src, seed, work, key, download, scrape):
     folder = os.path.join(work, "firecrawl", src["key"])
     os.makedirs(os.path.join(folder, "pages"), exist_ok=True)
     listed_path = os.path.join(folder, "listed.jsonl")
+    run_path, credits_path = os.path.join(folder, "run.json"), os.path.join(folder, "list_credits.json")
     if os.path.exists(listed_path):
         listed = C.load_jsonl(listed_path)
+        list_credits = C.load_json(credits_path)["credits"] if os.path.exists(credits_path) else 0
         print(f"firecrawl {src['key']}: {len(listed)} notices listed earlier, in {listed_path}")
     else:
-        listed = LISTS[src["list"]](src, download)
+        through = src.get("list_with") == "firecrawl"  # for a site that turns away the script's own requests
+        asked = []
+
+        def via_firecrawl(url, **kw):
+            asked.append(url)
+            return A.body_of((scrape or A.scrape)(url, key, src["api"], wait_ms=src.get("wait_ms", 0),
+                                                  formats=("rawHtml",)), url)
+        if through and not key:
+            sys.exit(f"{src['key_env']} is not set. Load it with `set -a; source .env; set +a` from the repo root.")
+        try:
+            listed = LISTS[src["list"]](src, via_firecrawl if through else download)
+        except A.FirecrawlError as e:
+            sys.exit(f"{src['name']}: its list could not be read. {e}")
+        list_credits = len(asked)
         if not listed:
             sys.exit(f"{src['name']}: the list names no notice from {src['since']} to {src['until']}.")
         with open(listed_path, "w", encoding="utf-8") as f:
             f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in listed))
-        print(f"firecrawl {src['key']}: the list names {len(listed)} notices from {src['since']} to {src['until']}")
+        with open(credits_path, "w", encoding="utf-8") as f:
+            json.dump({"list": list_of(src), "credits": list_credits}, f)
+        print(f"firecrawl {src['key']}: the list names {len(listed)} notices from {src['since']} to {src['until']}"
+              + (f", read with Firecrawl ({list_credits} credits)" if list_credits else ""))
     order = sorted(listed, key=lambda r: (G.stable_hash(seed, "notice", r["url"]), r["url"]))
     width = max(1, int(src.get("concurrency", 1)))
 
@@ -285,11 +303,11 @@ def read_source(src, seed, work, key, download, scrape):
         f.write("".join(json.dumps(n, ensure_ascii=False) + "\n" for n in notices))
     pages = [C.load_json(os.path.join(folder, "pages", p)) for p in sorted(os.listdir(os.path.join(folder, "pages")))
              if p.endswith(".json")]
-    credits = sum(1 if p.get("credits") is None else p["credits"] for p in pages)  # 1 a page when not said
+    credits = list_credits + sum(1 if p.get("credits") is None else p["credits"] for p in pages)  # 1 a page unsaid
     run = {"source": src["name"], "list": list_of(src), "since": src["since"], "until": src["until"],
-           "listed": len(listed), "pages_read": len(pages), "credits_used": credits, "notices": len(notices),
-           "pages_not_used": dict(sorted(unread.items()))}
-    with open(os.path.join(folder, "run.json"), "w", encoding="utf-8") as f:
+           "listed": len(listed), "list_credits": list_credits, "pages_read": len(pages), "credits_used": credits,
+           "notices": len(notices), "pages_not_used": dict(sorted(unread.items()))}
+    with open(run_path, "w", encoding="utf-8") as f:
         json.dump(run, f, indent=1)
     print(f"firecrawl {src['key']}: {now} pages read now and {before} earlier ({credits} credits in all); "
           f"{len(notices)} notices taken" + (f"; pages not used: {dict(sorted(unread.items()))}" if unread else ""))

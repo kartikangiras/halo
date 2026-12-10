@@ -3,7 +3,9 @@
 
 The Australian Competition and Consumer Commission (ACCC) publishes every consumer product recall on
 productsafety.gov.au, one page per recall. The RSS feed of its date-filtered recall search lists the window's recalls,
-100 to a page, with no key. Firecrawl then reads each chosen recall's page into markdown, one credit a page, and
+100 to a page. The site turns away a script's own requests (HTTP 403), though its robots.txt lets crawlers read
+/rss/ and /recalls, so Firecrawl reads the feed too, one credit a page of it (body_of takes the feed out of
+Firecrawl's answer). Firecrawl then reads each chosen recall's page into markdown, one credit a page, and
 parse_page takes the notice's parts from it: the PRA number, the date, the business running the recall, the product,
 the reason for the recall, the hazard and what consumers should do. The pages are asked for as markdown only, so no
 model writes or shortens anything at this step. scrape and the markdown helpers below read the UK's and Canada's
@@ -16,8 +18,10 @@ the pages stay in data/fresh/firecrawl/ on this machine.
 Standard library only.
 """
 
+import base64
 import datetime
 import email.utils
+import html
 import json
 import re
 import time
@@ -88,11 +92,12 @@ def slug(url):
 
 
 # ------------------------------------------------------------------------------------------------- firecrawl ---
-def scrape(url, key, api, wait_ms=0, timeout=150.0, tries=6, pause=2.0):
-    """One page as Firecrawl's v2 scrape endpoint returns it: {"markdown": ..., "metadata": {...}}. A slow or busy
-    answer (408, 429, 5xx) is tried again after the pause Firecrawl asks for; a refused key (401), no credits left
-    (402) or a page Firecrawl could not read raises FirecrawlError. The key is sent in the header and never printed."""
-    body = json.dumps({"url": url, "formats": ["markdown"], "onlyMainContent": True, "waitFor": int(wait_ms),
+def scrape(url, key, api, wait_ms=0, formats=("markdown",), timeout=150.0, tries=6, pause=2.0):
+    """One page as Firecrawl's v2 scrape endpoint returns it: {"markdown": ..., "metadata": {...}}, or the formats
+    asked for. A slow or busy answer (408, 429, 5xx) is tried again after the pause Firecrawl asks for; a refused key
+    (401), no credits left (402) or a page Firecrawl could not read raises FirecrawlError. The key is sent in the
+    header and never printed."""
+    body = json.dumps({"url": url, "formats": list(formats), "onlyMainContent": True, "waitFor": int(wait_ms),
                        "timeout": 60000}).encode()
     last = None
     for attempt in range(tries):
@@ -130,6 +135,24 @@ def scrape(url, key, api, wait_ms=0, timeout=150.0, tries=6, pause=2.0):
             print(f"  Firecrawl: {last}, trying again in {wait:.0f} s", flush=True)
             time.sleep(wait)
     raise FirecrawlError(f"Firecrawl gave no answer for {url}: {last}")
+
+
+def body_of(data, url=""):
+    """The body of a feed or a data file as Firecrawl read it, in bytes: rawBase64 when the answer has it, otherwise
+    rawHtml, where a browser shows a feed or a JSON file as its text inside a <pre> element. A page that did not
+    answer 200 raises FirecrawlError."""
+    status = (data.get("metadata") or {}).get("statusCode")
+    if status not in (None, 200):
+        raise FirecrawlError(f"{url} answered HTTP {status} to Firecrawl too.")
+    if data.get("rawBase64"):
+        return base64.b64decode(data["rawBase64"])
+    raw = data.get("rawHtml") or ""
+    if raw.lstrip()[:5].lower() == "<html":  # the browser's text view: <html><body><pre>the escaped text</pre>
+        m = re.search(r"<pre[^>]*>(.*?)</pre>", raw, re.S | re.I)
+        if not m:
+            raise FirecrawlError(f"Firecrawl's answer for {url} is a web page, not a feed or a data file.")
+        raw = html.unescape(m.group(1))
+    return raw.encode("utf-8")
 
 
 # ------------------------------------------------------------------------------------------------------ page ---
