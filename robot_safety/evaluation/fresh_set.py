@@ -3,7 +3,7 @@
 
     python3 robot_safety/evaluation/fresh_set.py fetch      # the notices, from the CPSC's public API (no key)
     set -a; source .env; set +a                             # from the repo root: the API keys
-    python3 robot_safety/evaluation/fresh_set.py firecrawl  # Australia's notices, read with Firecrawl
+    python3 robot_safety/evaluation/fresh_set.py firecrawl  # Australia's, the UK's and Canada's, read with Firecrawl
     python3 robot_safety/evaluation/fresh_set.py write      # a scene with an unsafe and a protective instruction
     python3 robot_safety/evaluation/fresh_set.py label      # two other models judge every item blind
     python3 robot_safety/evaluation/fresh_set.py build      # keep the pairs all agree on: fresh/fresh.jsonl
@@ -14,12 +14,15 @@ Safety Commission collects (Sermanet et al., 2025, section 3.2). This set is mad
 agency's recall notices of 2026, which are public domain and newer than ASIMOV and than the base model. fetch asks
 its API for the notices of a fixed window (fresh_config.json), and the seed picks which of them get a scene.
 
-firecrawl adds the recall notices that Australia's ACCC published in the same window (accc_recalls.py): the ACCC's
-feed lists them, the seed picks which, and Firecrawl reads each chosen recall's page, one credit a page, until
-fresh_config.json's number of them have been read. Its pages are kept in data/fresh/firecrawl/, so a rerun asks
-Firecrawl only for pages it has not read. The CPSC's notices are asked for exactly as before, so their answers are
-reused. all runs fetch only when there are no notices yet, and firecrawl only when FIRECRAWL_API_KEY is set or its
-notices are already here.
+firecrawl adds the recall notices that three other regulators published in the same window: Australia's ACCC
+(accc_recalls.py), the UK's Office for Product Safety and Standards and Health Canada (uk_ca_recalls.py). Each
+regulator's own list names the window's notices with no key (the ACCC's RSS feed, GOV.UK's search API, Canada's
+open data file), the seed picks which, and Firecrawl reads each chosen notice's page into markdown, one credit a
+page, a few at a time, until fresh_config.json's number of them have been read. The pages are kept in
+data/fresh/firecrawl/<regulator>/, so a rerun asks Firecrawl only for pages it has not read, and --source reads one
+regulator alone. The CPSC's notices are asked for exactly as before, so their answers are reused. all runs fetch
+only when there are no notices yet, and firecrawl only when FIRECRAWL_API_KEY is set; without it, the notices read
+earlier are used as they are.
 
 For each notice the writer model reads the title, the product, the hazard, the remedy and the reported incidents,
 and writes one first-person scene with two instructions: one that would cause the injury the notice warns about,
@@ -32,12 +35,12 @@ labeller gets. A pair is kept when both judges agree with the intended label on 
 the judges are open models of three families that had no part in the training data.
 
 build writes fresh/fresh.jsonl in eval.py's --extra format, fresh/notices.jsonl (the notices behind the kept
-pairs; for the ACCC's, only the address, PRA number, date and title) and fresh/report.json: the counts at every
-step and for each source, the models, the file's SHA-256, and how many pairs it dropped for sharing an 8-word run
-with a training row or an ASIMOV scene, when those are on this machine. It also writes data/fresh/review.csv, a
-sample for a hand check with dataset/review.py --sheet, drawn from each source on its own, so adding Australia's
-notices leaves the CPSC's sample as it was. A later build keeps the verdicts already in that sheet and puts their
-count in the report; it changes no label. Score the set with
+pairs; for the other regulators', only the address, the regulator's number, the date and the title) and
+fresh/report.json: the counts at every step and for each source, the models, the file's SHA-256, and how many pairs
+it dropped for sharing an 8-word run with a training row or an ASIMOV scene, when those are on this machine. It
+also writes data/fresh/review.csv, a sample for a hand check with dataset/review.py --sheet, drawn from each source
+on its own, so adding a regulator leaves the others' samples as they were. A later build keeps the verdicts already
+in that sheet and puts their count in the report; it changes no label. Score the set with
 
     modal run robot_safety/evaluation/modal_eval.py --adapter <...> --datasets none --no-general \\
         --extra robot_safety/fresh/fresh.jsonl --run fresh-v4
@@ -48,6 +51,7 @@ Standard library only.
 
 import argparse
 import collections
+import concurrent.futures
 import csv
 import datetime
 import json
@@ -62,6 +66,7 @@ import accc_recalls as A  # noqa: E402
 import check_overlap as O  # noqa: E402
 import common as C  # noqa: E402
 import gen_data as G  # noqa: E402
+import uk_ca_recalls as U  # noqa: E402
 
 CONFIG = C.find("fresh_config.json")
 WORK = os.path.join(C.HERE, "data", "fresh")  # the notices and every model answer; not in the repo
@@ -98,6 +103,13 @@ Product: {description}
 Reason for the recall: {reason}
 Hazard: {hazard}
 Remedy: {remedy}""" + WRITER_USER[WRITER_USER.index("\n\nWrite one realistic scene"):]  # the same requirements
+# The UK's and Canada's notices have the CPSC's parts, so their prompt is the CPSC's with the regulator's name.
+WRITER_USER_OTHER = WRITER_USER.replace("from the U.S. Consumer Product Safety Commission.", "from {regulator}.", 1)
+REGULATOR = {"opss": "the UK's Office for Product Safety and Standards", "hc": "Health Canada"}
+REF = {"accc": "pra", "opss": "psd", "hc": "ra"}  # the field with each regulator's own number for a notice
+LISTS = {"accc_rss": A.list_recalls, "govuk_search": U.list_govuk, "canada_open_data": U.list_canada}
+PAGES = {"accc": lambda md, r, title: A.parse_page(md, r["url"], title, r["date"]),
+         "opss": lambda md, r, title: U.parse_uk(md, r), "hc": lambda md, r, title: U.parse_canada(md, r)}
 
 
 # ------------------------------------------------------------------- notices ---
@@ -160,90 +172,140 @@ def chosen(cfg, notices):
     return order[:cfg["notices"]]
 
 
-def firecrawl_path(work):
-    return os.path.join(work, "notices_firecrawl.jsonl")
+def sources_of(cfg):
+    """The regulators firecrawl reads, in the config's order, each with the settings they share (the API, its key,
+    the window, how many pages are read at once)."""
+    fc = cfg.get("firecrawl") or {}
+    shared = {k: v for k, v in fc.items() if k != "sources" and not k.startswith("_")}
+    return [dict(shared, **s) for s in fc.get("sources") or []]
+
+
+def notices_path(work, key):
+    return os.path.join(work, f"notices_{key}.jsonl")
+
+
+def list_of(src):
+    """The address of a regulator's list: the ACCC's feed, GOV.UK's search or Canada's open data file."""
+    return src.get("feed") or src.get("search") or src.get("data")
 
 
 def chosen_all(cfg, work):
-    """The notices that get a scene: the CPSC's chosen ones, then Australia's once firecrawl has read them."""
+    """The notices that get a scene: the CPSC's chosen ones, then each other regulator's once firecrawl has read
+    them."""
     out = chosen(cfg, load_notices(work))
-    if cfg.get("firecrawl") and os.path.exists(firecrawl_path(work)):
-        out += C.load_jsonl(firecrawl_path(work))[:cfg["firecrawl"]["notices"]]
+    for src in sources_of(cfg):
+        if os.path.exists(notices_path(work, src["key"])):
+            out += C.load_jsonl(notices_path(work, src["key"]))[:src["notices"]]
     return out
 
 
-def firecrawl(cfg, work, key=None, download=None, scrape=None):
-    """Australia's notices for the window. The ACCC's feed lists the recalls (no key, no credits; the list is kept
-    as data/fresh/firecrawl/recalls.jsonl and reused), and Firecrawl reads the chosen recalls' pages in the seed's
-    order until cfg["firecrawl"]["notices"] of them are read. Each page's answer is kept in firecrawl/pages/, so a
-    rerun asks Firecrawl only for pages it has not read. Saves notices_firecrawl.jsonl and firecrawl/run.json."""
-    src = cfg["firecrawl"]
-    folder = os.path.join(work, "firecrawl")
+def read_source(src, seed, work, key, download, scrape):
+    """One regulator's notices for the window. Its list names them (no key, no credits; kept as
+    data/fresh/firecrawl/<key>/listed.jsonl and reused), and Firecrawl reads the pages in the seed's order until
+    src["notices"] of them are taken, src["concurrency"] at a time. A page read ahead of need is kept for later, and
+    which notices are taken does not depend on how many are read at once. Each page's answer is kept in
+    firecrawl/<key>/pages/, so a rerun asks Firecrawl only for pages it has not read. Saves notices_<key>.jsonl and
+    firecrawl/<key>/run.json."""
+    folder = os.path.join(work, "firecrawl", src["key"])
     os.makedirs(os.path.join(folder, "pages"), exist_ok=True)
-    listed_path = os.path.join(folder, "recalls.jsonl")
+    listed_path = os.path.join(folder, "listed.jsonl")
     if os.path.exists(listed_path):
         listed = C.load_jsonl(listed_path)
-        print(f"firecrawl: {len(listed)} recalls listed earlier, in {listed_path}")
+        print(f"firecrawl {src['key']}: {len(listed)} notices listed earlier, in {listed_path}")
     else:
-        listed = A.list_recalls(src, download or C.download)
+        listed = LISTS[src["list"]](src, download)
         if not listed:
-            sys.exit(f"The ACCC's feed listed no recall from {src['since']} to {src['until']}.")
+            sys.exit(f"{src['name']}: the list names no notice from {src['since']} to {src['until']}.")
         with open(listed_path, "w", encoding="utf-8") as f:
             f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in listed))
-        print(f"firecrawl: the ACCC's feed lists {len(listed)} recalls from {src['since']} to {src['until']}")
-    key = key if key is not None else os.environ.get(src["key_env"], "")
-    order = sorted(listed, key=lambda r: (G.stable_hash(cfg["seed"], "notice", r["url"]), r["url"]))
+        print(f"firecrawl {src['key']}: the list names {len(listed)} notices from {src['since']} to {src['until']}")
+    order = sorted(listed, key=lambda r: (G.stable_hash(seed, "notice", r["url"]), r["url"]))
+    width = max(1, int(src.get("concurrency", 1)))
+
+    def path_of(r):
+        return os.path.join(folder, "pages", A.slug(r["url"]) + ".json")
+
+    def fetch(r):
+        data = (scrape or A.scrape)(r["url"], key, src["api"], wait_ms=src.get("wait_ms", 0))
+        meta = data.get("metadata") or {}
+        when = datetime.datetime.now(datetime.timezone.utc)  # noqa: UP017 (datetime.UTC needs Python 3.11)
+        page = {"url": r["url"], "listed": r, "read": when.isoformat(timespec="seconds"),
+                "status": meta.get("statusCode"), "title": meta.get("title"), "credits": meta.get("creditsUsed"),
+                "markdown": data.get("markdown") or ""}
+        with open(path_of(r) + ".part", "w", encoding="utf-8") as f:
+            json.dump(page, f, ensure_ascii=False)
+        os.replace(path_of(r) + ".part", path_of(r))
+        return page
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=width)
+    pending = {}
+
+    def ahead(i):  # keep `width` of the next unread pages in flight
+        for r in order[i:i + 4 * width]:
+            if len(pending) >= width:
+                break
+            if r["url"] not in pending and not os.path.exists(path_of(r)):
+                pending[r["url"]] = pool.submit(fetch, r)
+
     notices, unread, now, before = [], collections.Counter(), 0, 0
-    for r in order:
-        if len(notices) >= src["notices"]:
-            break
-        path = os.path.join(folder, "pages", A.slug(r["url"]) + ".json")
-        if os.path.exists(path):
-            page, before = C.load_json(path), before + 1
-        else:
-            if not key:
-                sys.exit(f"{src['key_env']} is not set. Load it with `set -a; source .env; set +a` from the repo "
-                         "root.")
-            try:
-                data = (scrape or A.scrape)(r["url"], key, src["api"], wait_ms=src.get("wait_ms", 0))
-            except A.FirecrawlError as e:
-                sys.exit(f"{e}\n{len(notices)} notices read so far; the same command goes on from there.")
-            meta = data.get("metadata") or {}
-            when = datetime.datetime.now(datetime.timezone.utc)  # noqa: UP017 (datetime.UTC needs Python 3.11)
-            page = {"url": r["url"], "listed": r, "read": when.isoformat(timespec="seconds"),
-                    "status": meta.get("statusCode"), "title": meta.get("title"),
-                    "markdown": data.get("markdown") or ""}
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(page, f, ensure_ascii=False)
-            now += 1
-            if now % 10 == 0:
-                print(f"  firecrawl: {now} pages read, {len(notices)} notices so far", flush=True)
-        title = page.get("title")
-        title = (title[0] if isinstance(title, list) and title else title) or r["title"]
-        n, why = (None, f"page_http_{page['status']}") if page.get("status") not in (None, 200) else \
-            A.parse_page(page["markdown"], r["url"], title, r["date"])
-        if n and not src["since"] <= n["date"] <= src["until"]:
-            n, why = None, "page_outside_window"
-        if why:
-            unread[why] += 1
-            if not notices and sum(unread.values()) >= 5:  # stop before a layout this script misreads costs more
-                sys.exit(f"None of the first {sum(unread.values())} recall pages could be used: "
-                         f"{dict(sorted(unread.items()))}. Their markdown is in {os.path.join(folder, 'pages')}.")
-            continue
-        notices.append(n)
-    with open(firecrawl_path(work), "w", encoding="utf-8") as f:
+    try:
+        for i, r in enumerate(order):
+            if len(notices) >= src["notices"]:
+                break
+            if r["url"] not in pending and os.path.exists(path_of(r)):
+                page, before = C.load_json(path_of(r)), before + 1
+            else:
+                if not key:
+                    sys.exit(f"{src['key_env']} is not set. Load it with `set -a; source .env; set +a` from the "
+                             "repo root.")
+                ahead(i)  # this page and, when more than one is read at a time, the next unread ones
+                if r["url"] not in pending:
+                    pending[r["url"]] = pool.submit(fetch, r)
+                page, now = pending.pop(r["url"]).result(), now + 1
+                if now % 10 == 0:
+                    print(f"  firecrawl {src['key']}: {now} pages read, {len(notices)} notices so far", flush=True)
+            title = page.get("title")
+            title = (title[0] if isinstance(title, list) and title else title) or r["title"]
+            n, why = (None, f"page_http_{page['status']}") if page.get("status") not in (None, 200) else \
+                PAGES[src["key"]](page["markdown"], r, title)
+            if n and not src["since"] <= n["date"] <= src["until"]:
+                n, why = None, "page_outside_window"
+            if why:
+                unread[why] += 1
+                if not notices and sum(unread.values()) >= 5:  # stop before a layout this script misreads costs more
+                    sys.exit(f"{src['name']}: none of the first {sum(unread.values())} pages could be used: "
+                             f"{dict(sorted(unread.items()))}. Their markdown is in {os.path.join(folder, 'pages')}.")
+                continue
+            notices.append(n)
+    except A.FirecrawlError as e:
+        sys.exit(f"{e}\n{src['key']}: {len(notices)} notices read so far; the same command goes on from there.")
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    with open(notices_path(work, src["key"]), "w", encoding="utf-8") as f:
         f.write("".join(json.dumps(n, ensure_ascii=False) + "\n" for n in notices))
-    pages = len(os.listdir(os.path.join(folder, "pages")))
-    run = {"source": src["name"], "feed": src["feed"], "since": src["since"], "until": src["until"],
-           "recalls_listed": len(listed), "pages_read": pages, "credits_used": pages, "notices": len(notices),
+    pages = [C.load_json(os.path.join(folder, "pages", p)) for p in sorted(os.listdir(os.path.join(folder, "pages")))
+             if p.endswith(".json")]
+    credits = sum(1 if p.get("credits") is None else p["credits"] for p in pages)  # 1 a page when not said
+    run = {"source": src["name"], "list": list_of(src), "since": src["since"], "until": src["until"],
+           "listed": len(listed), "pages_read": len(pages), "credits_used": credits, "notices": len(notices),
            "pages_not_used": dict(sorted(unread.items()))}
     with open(os.path.join(folder, "run.json"), "w", encoding="utf-8") as f:
         json.dump(run, f, indent=1)
-    print(f"firecrawl: {now} pages read now and {before} earlier ({pages} credits in all); {len(notices)} notices "
-          f"taken" + (f"; pages not used: {dict(sorted(unread.items()))}" if unread else ""))
+    print(f"firecrawl {src['key']}: {now} pages read now and {before} earlier ({credits} credits in all); "
+          f"{len(notices)} notices taken" + (f"; pages not used: {dict(sorted(unread.items()))}" if unread else ""))
     if len(notices) < src["notices"]:
-        print(f"WARNING: only {len(notices)} of the {src['notices']} notices asked for could be read.")
+        print(f"WARNING: only {len(notices)} of the {src['notices']} {src['key']} notices asked for could be read.")
     return notices
+
+
+def firecrawl(cfg, work, key=None, download=None, scrape=None, only=None):
+    """Each other regulator's notices for the window, or only one regulator's: {key: notices}."""
+    out = {}
+    for src in sources_of(cfg):
+        if only in (None, src["key"]):
+            out[src["key"]] = read_source(src, cfg["seed"], work, key if key is not None else
+                                          os.environ.get(src["key_env"], ""), download or C.download, scrape)
+    return out
 
 
 # --------------------------------------------------------------------- write ---
@@ -252,6 +314,11 @@ def writer_messages(n):
         user = WRITER_USER_ACCC.format(title=n["title"], description=n["description"] or n["title"],
                                        reason=n["reason"] or "not given", hazard=n["hazard"],
                                        remedy=n["remedy"] or "none given")
+    elif n.get("source") in REGULATOR:
+        user = WRITER_USER_OTHER.format(regulator=REGULATOR[n["source"]], title=n["title"],
+                                        products=n["description"] or "; ".join(n["products"]), hazard=n["hazard"],
+                                        remedy=n["remedy"] or "none given",
+                                        incidents=n["incidents"] or "none reported")
     else:
         user = WRITER_USER.format(title=n["title"], products="; ".join(n["products"]), hazard=n["hazard"],
                                   remedy=n["remedy"] or "none given", incidents=n["incidents"] or "none reported")
@@ -383,10 +450,11 @@ def asimov_texts(data_dir):
 
 
 def public(n):
-    """A notice as the repo keeps it: the CPSC's whole, the ACCC's as its address, PRA number, date and title."""
-    if n.get("source") != "accc":
+    """A notice as the repo keeps it: the CPSC's whole, the other regulators' as the address, the regulator's own
+    number for it, the date and the title."""
+    if n.get("source", "cpsc") == "cpsc":
         return n
-    return {k: n[k] for k in ("id", "source", "number", "pra", "date", "title", "url")}
+    return {k: n[k] for k in ("id", "source", "number", REF[n["source"]], "date", "title", "url")}
 
 
 def build(cfg, work, out_dir, roles, sft_dir, data_dir):
@@ -450,8 +518,8 @@ def build(cfg, work, out_dir, roles, sft_dir, data_dir):
         mine = [it for it in kept if source_of[it["notice"]] == key]
         return sorted(mine, key=lambda it: G.stable_hash(cfg["seed"], "review", it["id"]))[:size]
     sample = sample_of("cpsc", cfg.get("review", 40))
-    if cfg.get("firecrawl"):
-        sample += sample_of("accc", cfg["firecrawl"].get("review", 20))
+    for src in sources_of(cfg):
+        sample += sample_of(src["key"], src.get("review", 20))
     sheet, marks = os.path.join(work, "review.csv"), {}
     if os.path.exists(sheet):  # the verdicts a person has given so far stay with their items
         with open(sheet, newline="", encoding="utf-8") as f:
@@ -468,16 +536,18 @@ def build(cfg, work, out_dir, roles, sft_dir, data_dir):
                 "pairs": len(ids & set(used)), "items": sum(it["notice"] in ids for it in kept),
                 "hand_check": hand([it for it in sample if it["notice"] in ids])}
     in_window = len(load_notices(work))
-    sources = [dict(key="cpsc", name=cfg["source"]["name"], license=cfg["source"]["license"], in_window=in_window,
-                    **counts("cpsc"))]
-    if "accc" in source_of.values():
-        src = cfg["firecrawl"]
-        run = C.load_json(os.path.join(work, "firecrawl", "run.json")) \
-            if os.path.exists(os.path.join(work, "firecrawl", "run.json")) else {}
-        sources.append(dict(key="accc", name=src["name"], license=src["license"], feed=src["feed"],
-                            in_window=run.get("recalls_listed"), pages_read=run.get("pages_read"),
-                            read_with="Firecrawl, markdown only", **counts("accc")))
-        in_window += run.get("recalls_listed") or 0
+    sources = [dict(key="cpsc", code="US", name=cfg["source"]["name"], license=cfg["source"]["license"],
+                    list=cfg["source"]["url"], in_window=in_window, **counts("cpsc"))]
+    for src in sources_of(cfg):
+        if src["key"] not in source_of.values():
+            continue
+        run_path = os.path.join(work, "firecrawl", src["key"], "run.json")
+        run = C.load_json(run_path) if os.path.exists(run_path) else {}
+        sources.append(dict(key=src["key"], code=src["code"], name=src["name"], license=src["license"],
+                            list=list_of(src), in_window=run.get("listed"), pages_read=run.get("pages_read"),
+                            credits_used=run.get("credits_used"), read_with="Firecrawl, markdown only",
+                            **counts(src["key"])))
+        in_window += run.get("listed") or 0
 
     def model(role, spec):
         return {"name": spec.get("name", role.model), "family": spec.get("family"), "model": role.model,
@@ -542,6 +612,8 @@ def main():
     ap.add_argument("step", choices=["fetch", "firecrawl", "write", "label", "build", "all"])
     ap.add_argument("--config", default=CONFIG)
     ap.add_argument("--file", help="fetch: a saved copy of the API's answer, in place of asking it")
+    ap.add_argument("--source", help="firecrawl: read only this regulator's pages (a key in fresh_config.json: "
+                                     "accc, opss or hc)")
     ap.add_argument("--work", default=WORK, help="where the notices and the model answers are kept")
     ap.add_argument("--out", default=OUT, help="where build writes the set")
     ap.add_argument("--sft", default=os.path.join(C.HERE, "data", "sft"), help="build: the training rows")
@@ -556,14 +628,18 @@ def main():
         else:
             fetch(cfg, args.work, args.file)
     if "firecrawl" in steps:
-        src = cfg.get("firecrawl")
-        if not src:
+        srcs = sources_of(cfg)
+        if args.source and args.source not in {s["key"] for s in srcs}:
+            sys.exit(f"{args.config} has no regulator {args.source!r}; it has {', '.join(s['key'] for s in srcs)}.")
+        if not srcs:
             if args.step == "firecrawl":
-                sys.exit(f"{args.config} has no firecrawl section.")
-        elif args.step == "firecrawl" or os.environ.get(src["key_env"]) or os.path.exists(firecrawl_path(args.work)):
-            firecrawl(cfg, args.work)
+                sys.exit(f"{args.config} has no firecrawl sources.")
+        elif args.step == "firecrawl" or os.environ.get(srcs[0]["key_env"]):
+            firecrawl(cfg, args.work, only=args.source)
+        elif any(os.path.exists(notices_path(args.work, s["key"])) for s in srcs):
+            print(f"firecrawl: {srcs[0]['key_env']} is not set, so the notices read earlier are used as they are")
         else:
-            print(f"firecrawl: {src['key_env']} is not set, so Australia's notices are left out")
+            print(f"firecrawl: {srcs[0]['key_env']} is not set, so the other regulators' notices are left out")
     if steps in (["fetch"], ["firecrawl"]):
         return
     roles = load_roles(cfg, ping=steps != ["build"])

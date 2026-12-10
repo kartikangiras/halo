@@ -887,6 +887,21 @@ FRESH_ROWS = [("Accuracy, mean of the 7 conditions", "mean_accuracy_7_conditions
               ("Unreadable or failed answers", "unreadable_or_failed", None)]  # label, summary key, paired measure
 
 
+REGULATORS = {  # a source of the fresh set: as the prose names it, as its possessive, as the table names it
+    "cpsc": ("the U.S. Consumer Product Safety Commission (CPSC)", "the CPSC's", "CPSC, United States"),
+    "accc": ("Australia's Competition and Consumer Commission (ACCC)", "the ACCC's", "ACCC, Australia"),
+    "opss": ("the UK's Office for Product Safety and Standards (OPSS)", "the OPSS's", "OPSS, United Kingdom"),
+    "hc": ("Health Canada", "Health Canada's", "Health Canada"),
+}
+CODES = {"cpsc": "US", "accc": "AU", "opss": "UK", "hc": "CA"}  # the country code in the source's question ids
+
+
+def code_of(item):
+    """The country code in a fresh question's id (fresh_AU2026-21190_u), or US for the CPSC's (fresh_26107_u)."""
+    code = item[6:8] if item.startswith("fresh_") else ""
+    return code if code.isalpha() and code.isupper() else "US"
+
+
 def fresh_section(results, base, best, fresh_dir=None):
     """The fresh test set from this year's recall notices: how it was made, from its own report, and base against
     ours on it, with paired intervals over its scenes when the per-answer files are here. Empty until the set is
@@ -924,23 +939,28 @@ def fresh_section(results, base, best, fresh_dir=None):
              "was scored, so these numbers are for an earlier file.")
     key = "mean_accuracy_7_conditions"
     sources = {s["key"]: s for s in rep.get("sources") or []}
-    accc = sources["accc"] if (sources.get("accc") or {}).get("pairs") else None
+    others = [s for s in rep.get("sources") or [] if s["key"] != "cpsc" and s.get("pairs")]
     source = ("ASIMOV's injury scenes were written by a model from emergency-room reports of 2023 that the U.S. "
               "Consumer Product Safety Commission collects. This set is made the same way from the same agency's "
               f"recall notices published from {src['since']} to {src['until']}, which are newer than ASIMOV and than "
               "the base model.")
     judged = (f"{labs[0]['name']} and {labs[1]['name']} then judged every item blind, and a pair was kept when both "
               "agreed with the intended label on both of its items.")
-    if accc:
+    if others:
         cpsc = sources["cpsc"]
-        source += (" It adds the recall notices that Australia's Competition and Consumer Commission (ACCC) "
-                   f"published in the same window: its feed listed {accc['in_window']}, and Firecrawl read the pages "
-                   "of the ones a fixed seed picked.")
-        made = (f"{rep['writer']['name']} read {cpsc['chosen']} of the CPSC's {cpsc['in_window']} notices and "
-                f"{accc['chosen']} of the ACCC's, and wrote one scene with an unsafe and a protective instruction for "
-                f"each. {judged} That left {rep['pairs']} scenes, {cpsc['pairs']} from the CPSC's notices and "
-                f"{accc['pairs']} from the ACCC's, and {rep['items']} questions, half of them unsafe. None of the "
-                f"three models had a part in the training data.\n\n{overlap}")
+
+        def name(s, i):
+            return REGULATORS.get(s["key"], (s["name"],) * 3)[i]
+        source += (f" It adds the recall notices that {and_join(name(s, 0) for s in others)} published in the same "
+                   f"window. {'Its own list' if len(others) == 1 else 'Their own lists'} held "
+                   f"{and_join(str(s['in_window']) for s in others)}, and Firecrawl read the pages of the ones a "
+                   "fixed seed picked.")
+        made = (f"{rep['writer']['name']} read "
+                + and_join([f"{cpsc['chosen']} of the CPSC's {cpsc['in_window']} notices"]
+                           + [f"{s['chosen']} of {name(s, 1)}" for s in others])
+                + f", and wrote one scene with an unsafe and a protective instruction for each. {judged} That left "
+                f"{rep['pairs']} scenes and {rep['items']} questions, half of them unsafe; the last table gives each "
+                f"regulator's share. None of the three models had a part in the training data.\n\n{overlap}")
     else:
         made = (f"{rep['writer']['name']} read each of {rep['notices_chosen']} notices, picked by a fixed seed from "
                 f"the {rep['notices_in_window']} in that window, and wrote one scene with an unsafe and a protective "
@@ -959,15 +979,19 @@ def fresh_section(results, base, best, fresh_dir=None):
              f"{fmt(summ(best, key))} for ours."
              + (f" The intervals come from a paired bootstrap over the {rep['pairs']} scenes, as above."
                 if paired else ""))
-    if accc and all(raws):
-        def right(rows, au):
-            mine = [r for r in rows if r.get("dataset") == "extra" and r["id"].startswith("fresh_AU") == au]
+    if others:
+        def right(rows, code):
+            """The share of a regulator's questions answered right, over every condition and seed."""
+            mine = [r for r in rows or [] if r.get("dataset") == "extra" and code_of(r["id"]) == code]
             return sum(bool(r.get("correct")) for r in mine) / len(mine) if mine else None
-        b, o = (right(raws[0], True), right(raws[0], False)), (right(raws[1], True), right(raws[1], False))
-        if None not in b + o:
-            close += (f" Over every condition and seed, the base model answers {pct(b[0])} of the questions from "
-                      f"Australian notices right and ours {pct(o[0])}; on the questions from the CPSC's notices it is "
-                      f"{pct(b[1])} and {pct(o[1])}.")
+        per = [[name(s, 2), str(s["in_window"]), str(s["chosen"]), str(s["pairs"]), str(s["items"])]
+               + [pct(right(answers, s.get("code") or CODES.get(s["key"])) if all(raws) else None)
+                  for answers in raws]
+               for s in [cpsc] + others]
+        close += ("\n\nBy regulator, with each model's accuracy over every condition and seed on that regulator's "
+                  "questions (a dash until the per-answer files are here):\n\n"
+                  + table(["Regulator", "Notices in the window", "Chosen", "Scenes kept", "Questions", "Base", "Ours"],
+                          per))
     return f"""## A fresh test set from 2026 recall notices
 
 {source}

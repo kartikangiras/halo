@@ -6,7 +6,8 @@ productsafety.gov.au, one page per recall. The RSS feed of its date-filtered rec
 100 to a page, with no key. Firecrawl then reads each chosen recall's page into markdown, one credit a page, and
 parse_page takes the notice's parts from it: the PRA number, the date, the business running the recall, the product,
 the reason for the recall, the hazard and what consumers should do. The pages are asked for as markdown only, so no
-model writes or shortens anything at this step.
+model writes or shortens anything at this step. scrape and the markdown helpers below read the UK's and Canada's
+pages too (uk_ca_recalls.py).
 
 The ACCC's website is under CC BY 4.0, except for content that others supply, and a recall notice is written by the
 business that runs the recall. So the set in the repo keeps each notice's address, PRA number, date and title, and

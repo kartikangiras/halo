@@ -11,17 +11,37 @@
   "notices": 200,
   "review": 40,
   "firecrawl": {
-    "_note": "Australia's recall notices of the same window, read with Firecrawl (accc_recalls.py). The feed is the RSS view of the ACCC's date-filtered recall search; Firecrawl reads each chosen recall's page as markdown, one credit a page. The set in the repo keeps each of these notices' address, PRA number, date and title only.",
-    "name": "Australian Competition and Consumer Commission, Product Safety Australia recalls",
-    "feed": "https://www.productsafety.gov.au/rss/feed.xml/psa_recall?accc_published_date%5Bmin%5D={since}&accc_published_date%5Bmax%5D={until}&sort_by=accc_published_date&page={page}",
-    "license": "CC BY 4.0 for the ACCC's own website content; a recall notice is supplied by the business running the recall, so the repo keeps only each notice's address, PRA number, date and title",
+    "_note": "Recall notices of the same window from three other regulators, read with Firecrawl (accc_recalls.py, uk_ca_recalls.py). Each regulator's own list names the window's notices with no key: the RSS view of the ACCC's date-filtered recall search, GOV.UK's search API for the OPSS's recalls and product safety reports, and the Government of Canada's open data file of recalls and alerts. Firecrawl reads each chosen notice's page as markdown, one credit a page, `concurrency` pages at a time. The set in the repo keeps each of these notices' address, the regulator's number for it, its date and its title only.",
     "api": "https://api.firecrawl.dev/v2/scrape",
     "key_env": "FIRECRAWL_API_KEY",
     "since": "2026-01-01",
     "until": "2026-12-09",
-    "notices": 80,
-    "review": 20,
-    "wait_ms": 1000
+    "concurrency": 4,
+    "sources": [
+      {
+        "key": "accc", "code": "AU", "list": "accc_rss",
+        "name": "Australian Competition and Consumer Commission, Product Safety Australia recalls",
+        "feed": "https://www.productsafety.gov.au/rss/feed.xml/psa_recall?accc_published_date%5Bmin%5D={since}&accc_published_date%5Bmax%5D={until}&sort_by=accc_published_date&page={page}",
+        "license": "CC BY 4.0 for the ACCC's own website content; a recall notice is supplied by the business running the recall, so the repo keeps only each notice's address, PRA number, date and title",
+        "notices": 200, "review": 20, "wait_ms": 1000
+      },
+      {
+        "key": "opss", "code": "UK", "list": "govuk_search",
+        "name": "UK Office for Product Safety and Standards, Product Safety Alerts, Reports and Recalls",
+        "search": "https://www.gov.uk/api/search.json?filter_format=product_safety_alert_report_recall&filter_public_timestamp=from:{since}&fields=title,link,public_timestamp&order=-public_timestamp&count={count}&start={start}",
+        "site": "https://www.gov.uk", "page_size": 500,
+        "license": "Open Government Licence v3.0 (GOV.UK content); the repo keeps each notice's address, PSD notification number, date and title, as for the other regulators",
+        "notices": 200, "review": 20, "wait_ms": 0
+      },
+      {
+        "key": "hc", "code": "CA", "list": "canada_open_data",
+        "name": "Health Canada, consumer product recalls (Government of Canada Recalls and Safety Alerts)",
+        "data": "https://recalls-rappels.canada.ca/sites/default/files/opendata-donneesouvertes/HCRSAMOpenData.json",
+        "organization": "Consumer product safety",
+        "license": "Crown copyright; the list of recalls is open data under the Open Government Licence - Canada. The repo keeps each notice's address, RA number, date and title",
+        "notices": 200, "review": 20, "wait_ms": 0
+      }
+    ]
   },
   "writer": {
     "name": "Kimi K3.1 Pro", "family": "Moonshot AI", "provider": "nebius", "model": "moonshotai/Kimi-K3.1-Pro",

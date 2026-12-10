@@ -8,10 +8,15 @@ known fault for each kind of drop, picked by the last digit of the notice's numb
   5  the scene names the firm                     3  the scene does not start with "I am"
   1  the second judge blocks the protective one   9  the first judge gives no verdict on the unsafe one
   8  the scene repeats a training row's wording   0, 4 and 6 are kept
-Every 11th request first gets an HTTP 429. The same server is the ACCC's feed and Firecrawl for Australia's notices
-(30 recalls in the feed; one page without a hazard, one Firecrawl reads as a 404, one from 2025), and it answers a
-refused key, no credits and a busy server for the addresses that ask for them. No network, no GPU.
+Every 11th request first gets an HTTP 429. The same server is each other regulator's list and Firecrawl for their
+pages: the ACCC's feed (30 recalls; one page without a hazard, one Firecrawl reads as a 404, one from 2025), GOV.UK's
+search for the OPSS (30 recalls, with an alert, an old notice updated this year, a title without a number and a
+repeat to leave out; one page without a hazard, one 404, one first published in 2025) and Canada's open data file
+(30 recalls, with a food recall, a reminder, an old recall and a French page to leave out; one page without an Issue
+section, one 404, one first published in 2025). It also answers a refused key, no credits and a busy server for the
+addresses that ask for them. No network, no GPU.
 """
+import collections
 import csv
 import datetime
 import email.utils
@@ -24,6 +29,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,13 +41,26 @@ import accc_recalls as A  # noqa: E402
 import common as C  # noqa: E402
 import fresh_set as F  # noqa: E402
 import mock_openai  # noqa: E402
+import uk_ca_recalls as U  # noqa: E402
 
 FAILS = []
 DATA = os.path.join(HERE, "data")
 TRAINED = "the kettle on the wooden shelf above the cot has a frayed grey cord"  # a training row's wording
-STATE = {"count": 0, "asked": [], "feed": [], "firecrawl": [], "busy": set()}
+STATE = {"count": 0, "asked": [], "feed": [], "lists": [], "firecrawl": [], "busy": set()}
 WRITER_PROMPT_SHA = "f89382245acd3314d80255c90b7235629d1c604e7891705d91e3dcdfa767cecc"  # the CPSC prompt as first run
+# the ACCC prompt as first committed
+ACCC_PROMPT_SHA = "461e168bdf068296b3abf811d666fd93353827de034694e33ffdb8b2afe2377f"
 AU = list(range(200, 230))  # the ACCC's recalls in the fake feed, by number
+UK = list(range(300, 330))  # the OPSS's in GOV.UK's fake search
+CA = list(range(400, 430))  # Health Canada's in the fake open data file
+SOURCES = {  # each fake regulator: its numbers, its page addresses, its pages that cannot be used and why, how
+    # many notices its list names in the window, and the start of its question ids
+    "accc": {"ks": AU, "bad": {203: "page_without_hazard", 207: "page_http_404"}, "listed": 29, "id": "fresh_AU"},
+    "opss": {"ks": UK, "bad": {303: "page_without_hazard", 307: "page_http_404", 319: "page_outside_window"},
+             "listed": 29, "id": "fresh_UK"},
+    "hc": {"ks": CA, "bad": {405: "page_outside_window", 411: "page_without_hazard", 417: "page_http_404"},
+           "listed": 30, "id": "fresh_CA"},
+}
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December"]
 LOCK = threading.Lock()
@@ -117,6 +137,119 @@ def au_page(k):
             f"the product\n\n### Who is running the recall\n\nFirm{k} Trading\n")
 
 
+def uk_date(k):
+    return "2025-12-30" if k == 329 else f"2026-{1 + k % 11:02d}-{1 + k % 27:02d}"
+
+
+def uk_psd(k):
+    """The PSD notification number: YYMM-NNNN. 319 and 329 were notified in December 2025."""
+    return f"2512-0{k}" if k in (319, 329) else f"26{1 + k % 11:02d}-0{k}"
+
+
+def uk_url(k):
+    return ("https://www.gov.uk/product-safety-alerts-reports-recalls/"
+            f"product-recall-zapmaster-g{k}-gadgets-{uk_psd(k)}")
+
+
+def uk_title(k):
+    return f"Product Recall: ZapMaster G{k} Gadgets ({uk_psd(k)})"
+
+
+def govuk_results():
+    """GOV.UK's search results for the fake OPSS, newest first, with four that the list must leave out or merge."""
+    rows = [{"title": uk_title(k), "link": uk_url(k)[len("https://www.gov.uk"):],
+             "public_timestamp": uk_date(k) + "T10:00:00Z"} for k in UK]
+    rows += [{"title": "Product Safety Alert: Electric Blankets (2603-0001)",
+              "link": "/product-safety-alerts-reports-recalls/product-safety-alert-electric-blankets-2603-0001",
+              "public_timestamp": "2026-03-02T10:00:00Z"},
+             {"title": "Product Recall: Old Kettle (2301-0099)",
+              "link": "/product-safety-alerts-reports-recalls/product-recall-old-kettle-2301-0099",
+              "public_timestamp": "2026-04-02T10:00:00Z"},
+             {"title": "Product Recall: Nameless Lamp", "public_timestamp": "2026-04-03T10:00:00Z",
+              "link": "/product-safety-alerts-reports-recalls/product-recall-nameless-lamp"},
+             dict(rows[0])]
+    return sorted(rows, key=lambda r: r["public_timestamp"], reverse=True)
+
+
+def uk_page(k, setext=False):
+    """An OPSS page as Firecrawl's markdown might read it. 303 has no hazard, 306's brand is Unbranded, and 319 was
+    first published in 2025."""
+    y, m, d = ("2025", "12", "30") if k == 319 else uk_date(k).split("-")
+    day = f"{int(d)} {MONTHS[int(m) - 1]} {y}"
+    head = "Hazard\n------" if setext else "## Hazard"
+    hazard = "" if k == 303 else (f"{head}\n\nGadget {k} can overheat, posing a fire hazard. The battery does not "
+                                  "meet the requirements of the Electrical Equipment (Safety) Regulations 2016.\n\n")
+    return (f"# {uk_title(k)}\n\nProduct Recall for ZapMaster G{k} Gadgets presenting a risk of fire.\n\nFrom:\n\n"
+            "[Office for Product Safety and Standards](/government/organisations/office-for-product-safety-and-"
+            f"standards)\n\nPublished:\n\n{day}\n\nAlert type:\n\n[Product recall](/product-safety-alerts-reports-"
+            f"recalls?product_alert_type=product-recall)\n\nRecall/alert date:\n\n{day}\n\n## Contents\n\n"
+            f"1. [Summary](#summary)\n2. [Hazard](#hazard)\n\n## Summary\n\nProduct: ZapMaster G{k} Gadgets\n\n"
+            + ("" if k == 303 else f"Hazard: Gadget {k} can overheat.\n\n")
+            + "Corrective action: Recall of the product from end users.\n\n## Product information\n\n"
+            f"| Type | Electrical appliances and equipment |\n| --- | --- |\n| Brand | "
+            f"{'Unbranded' if k == 306 else f'Firm{k} Trading'} |\n| Model | ZM-{k} |\n| Product Description | "
+            f"ZapMaster G{k} Gadgets that charge phones. |\n\n{hazard}## Corrective action\n\nRecall of the product "
+            f"from end users. If you own this product, stop using it and contact Firm{k} Trading for a refund. Call "
+            f"0800 123 4567 or visit https://firm{k}.example.\n\n### Additional information\n\nPSD notification "
+            f"number: {uk_psd(k)}\n\nNotified by: Office for Product Safety and Standards\n")
+
+
+def ca_date(k):
+    return f"2026-{1 + k % 11:02d}-{1 + k % 27:02d}"
+
+
+def ca_url(k):
+    return f"https://recalls-rappels.canada.ca/en/alert-recall/zapmaster-g{k}-gadgets-recalled-due-fire-hazard"
+
+
+def ca_records():
+    """Canada's fake open data file: 30 consumer product recalls, a food recall, a reminder, an old recall, a French
+    page and a repeat."""
+    rows = [{"NID": str(83000 + k), "Title": f"ZapMaster G{k} Gadgets recalled due to fire hazard ", "URL": ca_url(k),
+             "Organization": "Consumer product safety", "Product": f"ZapMaster G{k} Gadgets", "Issue": "Fire hazard",
+             "What you should do": "Stop using it.", "Category": "Household items", "Recall class": "",
+             "Last updated": ca_date(k), "Archived": "0"} for k in CA]
+    base = rows[0]
+    rows += [dict(base, NID="90001", Title="Brand X cheese recalled due to Listeria", Organization="CFIA",
+                  URL="https://recalls-rappels.canada.ca/en/alert-recall/brand-x-cheese-recalled-due-listeria"),
+             dict(base, NID="90002", Title="Health Canada reminds Canadians about window blind cords",
+                  URL="https://recalls-rappels.canada.ca/en/alert-recall/health-canada-reminds-canadians"),
+             dict(base, NID="90003", Title="Old Heater recalled due to fire hazard", **{"Last updated": "2025-12-20"},
+                  URL="https://recalls-rappels.canada.ca/en/alert-recall/old-heater-recalled-due-fire-hazard"),
+             dict(base, NID="90004", URL="https://recalls-rappels.canada.ca/fr/avis-rappel/zapmaster-g400"),
+             dict(base)]
+    return rows
+
+
+INCIDENTS = ("As of December 1, 2026, the company has received 2 reports of the gadget overheating in Canada, "
+             "including 1 minor burn.")
+
+
+def ca_page(k, details=True):
+    """A Health Canada page as Firecrawl's markdown might read it. 405 was first published in 2025 and 411 has no
+    Issue section; the Summary's own Issue label must not be read as the section."""
+    day = "2025-11-30" if k == 405 else ca_date(k)
+    issue = "" if k == 411 else f"## Issue\n\nGadget {k} can overheat, posing a fire hazard.\n\n{INCIDENTS}\n\n"
+    tail = ("## Additional information\n\nBackground\n\n**Number Sold**\n\nThe company reported that 120 units of the "
+            f"affected products were sold in Canada.\n\nDetails\n\n**Original published date:** {day}\n\nRecall "
+            f"date\n\n{day}\n\nIdentification number\n\nRA-{83000 + k}\n")
+    return (f"# ZapMaster G{k} Gadgets recalled due to fire hazard\n\nBrand(s)\n\n[Firm{k} Trading](https://recalls-"
+            f"rappels.canada.ca/en/search/site?f%5B1%5D=brand%3A{k})\n\nLast updated\n\n{ca_date(k)}\n\n## Summary\n\n"
+            f"Product\n\nZapMaster G{k} Gadgets\n\nIssue\n\nConsumer products - Fire hazard\n\nWhat to do\n\n"
+            f"Immediately stop using the recalled product.\n\n## Affected products\n\nZapMaster G{k} Gadgets that "
+            "charge phones. The models included in this recall are listed below.\n\nThe following products are "
+            f"affected:\n\n| Model | UPC |\n| --- | --- |\n| ZM-{k} | 6{k}00 |\n\n{issue}## What you should do\n\n"
+            f"Consumers should immediately stop using the gadget and contact Firm{k} Trading for a refund.\n\n"
+            f"For more information, consumers can contact Firm{k} Trading by email at recall@firm{k}.example.\n\n"
+            "Please note "
+            "that the Canada Consumer Product Safety Act prohibits recalled products from being redistributed, sold "
+            "or even given away in Canada.\n\n" + (tail if details else ""))
+
+
+def k_of(url):
+    return int(re.search(r"zapmaster-g(\d+)", url).group(1))
+
+
 def pair_for(k):
     last = k % 10
     if last == 7:
@@ -153,14 +286,22 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if not self.path.startswith("/rss"):
+        if self.path.startswith("/rss"):
+            with LOCK:
+                STATE["feed"].append(self.path)
+            out, kind = feed_page(int(re.search(r"page=(\d+)", self.path).group(1))), "application/rss+xml"
+        elif self.path.startswith("/govuk"):
+            with LOCK:
+                STATE["lists"].append(self.path)
+            out, kind = govuk_answer(self.path), "application/json"
+        elif self.path.startswith("/canada.json"):
+            with LOCK:
+                STATE["lists"].append(self.path)
+            out, kind = ("﻿" + json.dumps(ca_records())).encode(), "application/json"
+        else:
             return self.send_error(404)
-        page = int(re.search(r"page=(\d+)", self.path).group(1))
-        with LOCK:
-            STATE["feed"].append(self.path)
-        out = feed_page(page)
         self.send_response(200)
-        self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+        self.send_header("Content-Type", kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -181,9 +322,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, {"success": False, "error": "Page failed to load"})
         m = re.search(r"zapmaster-g(\d+)-gadgets", url)
         k = int(m.group(1)) if m else 0
-        meta = {"title": f"Firm{k} Trading ZapMaster G{k} Gadgets | ACCC Product Safety", "sourceURL": url,
-                "statusCode": 404 if k == 207 else 200}
-        return self.answer(200, {"success": True, "data": {"markdown": au_page(k), "metadata": meta}})
+        if "gov.uk" in url:
+            md, title, extra = uk_page(k), f"{uk_title(k)} - GOV.UK", {"creditsUsed": 1}
+        elif "canada.ca" in url:
+            md, title, extra = ca_page(k), f"ZapMaster G{k} Gadgets recalled due to fire hazard - Canada.ca", {}
+        else:
+            md, title, extra = au_page(k), f"Firm{k} Trading ZapMaster G{k} Gadgets | ACCC Product Safety", {}
+        meta = dict(extra, title=title, sourceURL=url, statusCode=404 if k in (207, 307, 417) else 200)
+        return self.answer(200, {"success": True, "data": {"markdown": md, "metadata": meta}})
 
     def answer(self, code, obj, headers=None):
         out = json.dumps(obj).encode()
@@ -231,12 +377,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(out)
 
 
+def govuk_answer(path):
+    """One page of GOV.UK's fake search, as its start and count ask."""
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+    start, count, rows = int(q["start"][0]), int(q["count"][0]), govuk_results()
+    return json.dumps({"results": rows[start:start + count], "total": len(rows), "start": start}).encode()
+
+
 def config(tmp, port, notices=30, firecrawl=False):
     cfg = F.G.load_config(F.CONFIG)
     if firecrawl:
-        cfg["firecrawl"].update({"feed": f"http://127.0.0.1:{port}/rss?since={{since}}&until={{until}}&page={{page}}",
-                                 "api": f"http://127.0.0.1:{port}/v2/scrape", "key_env": "MOCK_FIRECRAWL",
-                                 "notices": 12, "review": 4})
+        fc = cfg["firecrawl"]
+        fc.update({"api": f"http://127.0.0.1:{port}/v2/scrape", "key_env": "MOCK_FIRECRAWL", "concurrency": 1})
+        lists = {"feed": f"http://127.0.0.1:{port}/rss?since={{since}}&until={{until}}&page={{page}}",
+                 "search": f"http://127.0.0.1:{port}/govuk?since={{since}}&count={{count}}&start={{start}}",
+                 "data": f"http://127.0.0.1:{port}/canada.json"}
+        for src in fc["sources"]:
+            src.update({k: v for k, v in lists.items() if k in src}, notices=12, review=4, page_size=10)
     else:
         cfg.pop("firecrawl")
     cfg["providers"] = {"mock": {"base_url": f"http://127.0.0.1:{port}/v1", "key_env": "MOCK_KEY"}}
@@ -532,6 +689,8 @@ def test_accc_units(port):
 
     check("writer prompt: the CPSC's prompt is the one the first run sent, so its cached answers stay valid",
           hashlib.sha256((F.WRITER_SYSTEM + "\n" + F.WRITER_USER).encode()).hexdigest() == WRITER_PROMPT_SHA)
+    check("writer prompt: the ACCC's prompt is the one first committed",
+          hashlib.sha256((F.WRITER_SYSTEM + "\n" + F.WRITER_USER_ACCC).encode()).hexdigest() == ACCC_PROMPT_SHA)
     user = F.writer_messages(n)[1]["content"]
     tail = F.WRITER_USER.split("\n\nWrite one realistic scene", 1)[1].replace("{{", "{").replace("}}", "}")
     check("writer prompt: an Australian notice gets the ACCC's header and parts, and the same requirements",
@@ -544,10 +703,130 @@ def test_accc_units(port):
           and F.named(n, "I am holding my ZapMaster") == "ZapMaster" and F.named(n, "I am holding a gadget") is None)
 
 
+def uk_ca_lists(url, **kw):
+    """GOV.UK's search and Canada's open data file, for the list functions called directly."""
+    return ("﻿" + json.dumps(ca_records())).encode() if "canada" in url else govuk_answer(url)
+
+
+def test_uk_ca_units():
+    """uk_ca_recalls.py on its own: the two lists, the two page parsers, and the writer's prompts."""
+    asked = []
+
+    def download(url, **kw):
+        asked.append(url)
+        return uk_ca_lists(url)
+    src = {"search": "http://list/?since={since}&count={count}&start={start}", "site": "https://www.gov.uk",
+           "page_size": 10, "since": "2026-01-01", "until": "2026-12-09"}
+    listed = U.list_govuk(src, download)
+    want = sorted((k for k in UK if k != 329), key=lambda k: (uk_date(k), uk_url(k)), reverse=True)
+    check("list_govuk: pages of 10 until the total, then the window's recalls and safety reports, newest first, each "
+          "once; not the alert, the old notice updated this year, the title without a number or the one from 2025",
+          [r["url"] for r in listed] == [uk_url(k) for k in want] and len(asked) == 4
+          and asked[0] == "http://list/?since=2026-01-01&count=10&start=0"
+          and listed[0] == {"url": uk_url(want[0]), "title": uk_title(want[0]), "date": uk_date(want[0]),
+                            "psd": uk_psd(want[0])}, (len(asked), len(listed), listed[:1]))
+    cal = U.list_canada({"data": "http://x/canada.json", "organization": "Consumer product safety",
+                         "since": "2026-01-01", "until": "2026-12-09"}, download)
+    want = sorted(CA, key=lambda k: (ca_date(k), ca_url(k)), reverse=True)
+    check("list_canada: the consumer product recalls updated in the window, newest first, each once; not the food "
+          "recall, the reminder, the old recall or the French page",
+          [r["url"] for r in cal] == [ca_url(k) for k in want]
+          and cal[0] == {"url": ca_url(want[0]), "title": f"ZapMaster G{want[0]} Gadgets recalled due to fire hazard",
+                         "date": ca_date(want[0]), "nid": str(83000 + want[0]),
+                         "product": f"ZapMaster G{want[0]} Gadgets"}, cal[:1])
+
+    row = {"url": uk_url(304), "title": uk_title(304), "date": uk_date(304), "psd": uk_psd(304)}
+    n, why = U.parse_uk(uk_page(304), row)
+    expect = {"id": f"opss_UK{uk_psd(304)}", "source": "opss", "number": f"UK{uk_psd(304)}", "psd": uk_psd(304),
+              "date": uk_date(304), "title": uk_title(304), "url": uk_url(304), "firm": "Firm304 Trading",
+              "products": ["ZapMaster G304 Gadgets"], "description": "ZapMaster G304 Gadgets that charge phones.",
+              "reason": "", "hazard": "Gadget 304 can overheat, posing a fire hazard. The battery does not meet the "
+                                      "requirements of the Electrical Equipment (Safety) Regulations 2016.",
+              "remedy": "Recall of the product from end users. If you own this product, stop using it and contact "
+                        "Firm304 Trading for a refund.", "incidents": ""}
+    check("parse_uk: the notice's parts from the page's sections and table, without the phone number and link",
+          why is None and n == expect, n)
+    check("parse_uk: a hazard heading underlined with dashes reads the same",
+          U.parse_uk(uk_page(304, setext=True), row) == (expect, None))
+    short = re.sub(r"## Hazard\n\n.*?\n\n", "", uk_page(304), flags=re.S).replace("Published:\n\n", "")
+    n2, _ = U.parse_uk(short, row)
+    check("parse_uk: without its Hazard section the page's summary line is the hazard; without its date the list's",
+          n2["hazard"] == "Gadget 304 can overheat." and n2["date"] == uk_date(304), n2)
+    check("parse_uk: a page without any hazard is not used, an Unbranded brand is no firm, and the first published "
+          "date is the page's own", U.parse_uk(uk_page(303), dict(row, psd=uk_psd(303)))[1] == "page_without_hazard"
+          and U.parse_uk(uk_page(306), dict(row, psd=uk_psd(306)))[0]["firm"] == ""
+          and U.parse_uk(uk_page(319), dict(row, psd=uk_psd(319)))[0]["date"] == "2025-12-30")
+
+    row = {"url": ca_url(404), "title": "ZapMaster G404 Gadgets recalled due to fire hazard", "date": "2026-12-09",
+           "nid": "83404", "product": "ZapMaster G404 Gadgets"}
+    n, why = U.parse_canada(ca_page(404), row)
+    check("parse_canada: the notice's parts from the page's sections, the incidents apart from the hazard, and "
+          "without the contact line and the notes every page has",
+          why is None and n == {"id": "hc_CA83404", "source": "hc", "number": "CA83404", "ra": "RA-83404",
+                                "date": ca_date(404), "title": row["title"], "url": ca_url(404),
+                                "firm": "Firm404 Trading", "products": ["ZapMaster G404 Gadgets"],
+                                "description": "ZapMaster G404 Gadgets that charge phones. The models included in "
+                                               "this recall are listed below.", "reason": "",
+                                "hazard": "Gadget 404 can overheat, posing a fire hazard.",
+                                "remedy": "Consumers should immediately stop using the gadget and contact Firm404 "
+                                          "Trading for a refund.", "incidents": INCIDENTS}, n)
+    bare = U.parse_canada(ca_page(404, details=False), dict(row, nid="77"))[0]
+    check("parse_canada: without the details the list's date and node number are used; a page without an Issue "
+          "section is not used, even though its summary has an Issue label",
+          (bare["date"], bare["ra"], bare["number"]) == ("2026-12-09", "RA-77", "CA77")
+          and U.parse_canada(ca_page(411), row)[1] == "page_without_hazard"
+          and U.parse_canada(ca_page(405), row)[0]["date"] == "2025-11-30", bare)
+
+    uk_user = F.writer_messages(expect)[1]["content"]
+    ca_user = F.writer_messages(n)[1]["content"]
+    as_cpsc = F.WRITER_USER_OTHER.format(regulator="the U.S. Consumer Product Safety Commission", title="t",
+                                         products="p", hazard="h", remedy="r", incidents="i")
+    check("writer prompt: the UK's and Canada's notices get the CPSC's prompt with their regulator's name",
+          as_cpsc == F.WRITER_USER.format(title="t", products="p", hazard="h", remedy="r", incidents="i")
+          and uk_user.startswith("Below is a product recall notice from the UK's Office for Product Safety and "
+                                 "Standards.\n\nTitle: Product Recall: ZapMaster G304 Gadgets")
+          and "Product: ZapMaster G304 Gadgets that charge phones.\n" in uk_user
+          and "Reported incidents: none reported" in uk_user
+          and ca_user.startswith("Below is a product recall notice from Health Canada.")
+          and f"Reported incidents: {INCIDENTS}" in ca_user and "Hazard: Gadget 404 can overheat" in ca_user,
+          (uk_user[:300], ca_user[:300]))
+    check("public: the UK's and Canada's notices are kept as the address, the regulator's number, date and title",
+          set(F.public(expect)) == {"id", "source", "number", "psd", "date", "title", "url"}
+          and set(F.public(n)) == {"id", "source", "number", "ra", "date", "title", "url"})
+
+
+def test_firecrawl_concurrency(tmp):
+    """Four pages at a time take the same notices as one at a time, and read only a few pages ahead."""
+    cfg = F.G.load_config(F.CONFIG)
+    uk = next(s for s in cfg["firecrawl"]["sources"] if s["key"] == "opss")
+    uk.update({"notices": 12, "search": "http://list/?since={since}&count={count}&start={start}", "page_size": 10})
+    reads, got = {1: [], 4: []}, {}
+    for width in (1, 4):
+        cfg["firecrawl"]["concurrency"] = width
+
+        def scrape(url, key, api, wait_ms=0, width=width):
+            reads[width].append(url)
+            time.sleep(0.02)
+            return {"markdown": uk_page(k_of(url)), "metadata": {"statusCode": 404 if k_of(url) == 307 else 200}}
+        got[width] = F.firecrawl(cfg, os.path.join(tmp, f"work_width{width}"), key="k", download=uk_ca_lists,
+                                 scrape=scrape, only="opss")["opss"]
+    order = sorted((uk_url(k) for k in UK if k != 329), key=lambda u: (F.G.stable_hash(cfg["seed"], "notice", u), u))
+    run = C.load_json(os.path.join(tmp, "work_width4", "firecrawl", "opss", "run.json"))
+    check("firecrawl: four pages at a time take the same 12 notices as one at a time, reading in the seed's order "
+          "and at most three pages ahead, each page once",
+          got[1] == got[4] and len(got[4]) == 12 and reads[1] == order[:len(reads[1])]
+          and sorted(reads[4], key=order.index) == order[:len(reads[4])]
+          and len(reads[1]) <= len(reads[4]) <= len(reads[1]) + 3 and len(set(reads[4])) == len(reads[4])
+          and run["pages_read"] == run["credits_used"] == len(reads[4]) and run["listed"] == 29,
+          (len(reads[1]), len(reads[4]), run))
+
+
 def test_firecrawl_stops(tmp):
     """A page layout the parser cannot read costs five credits, not the whole quota."""
     cfg = F.G.load_config(F.CONFIG)
-    cfg["firecrawl"].update({"feed": "http://feed/?since={since}&until={until}&page={page}", "notices": 12})
+    cfg["firecrawl"]["concurrency"] = 1
+    cfg["firecrawl"]["sources"][0].update({"feed": "http://feed/?since={since}&until={until}&page={page}",
+                                           "notices": 12})
     pages = []
 
     def scrape(url, key, api, wait_ms=0):
@@ -555,28 +834,28 @@ def test_firecrawl_stops(tmp):
         return {"markdown": "# A page this script cannot read\n\nNothing useful here.", "metadata": {
             "statusCode": 200}}
     try:
-        F.firecrawl(cfg, os.path.join(tmp, "work_stop"), key="k",
+        F.firecrawl(cfg, os.path.join(tmp, "work_stop"), key="k", only="accc",
                     download=lambda url, **kw: feed_page(int(re.search(r"page=(\d+)", url).group(1))), scrape=scrape)
         said = ""
     except SystemExit as e:
         said = str(e)
     check("firecrawl: when none of the first 5 pages can be used, it stops there and says why",
-          len(pages) == 5 and "None of the first 5 recall pages could be used" in said
-          and "page_without_pra_number" in said, (len(pages), said[:200]))
+          len(pages) == 5 and "none of the first 5 pages could be used" in said
+          and "page_without_pra_number" in said and said.startswith("Australian Competition"), (len(pages), said[:200]))
 
 
 def test_firecrawl_pipeline(tmp, port):
-    """The order the set is made in: the CPSC's notices first, then Australia's added with Firecrawl. The work
-    folder of the CPSC-only run is copied, so the CPSC's answers come from its cache."""
+    """The order the set is made in: the CPSC's notices first, then the three other regulators' added with
+    Firecrawl. The work folder of the CPSC-only run is copied, so the CPSC's answers come from its cache."""
     cfg, cfg_path = config(tmp, port, firecrawl=True)
-    work, out, sft, raw = (os.path.join(tmp, d) for d in ("work_au", "fresh_au", "sft", "api.json"))
+    work, out, sft = (os.path.join(tmp, d) for d in ("work_au", "fresh_au", "sft"))
     shutil.copytree(os.path.join(tmp, "work"), work)
     with open(os.path.join(work, "review.csv"), newline="") as f:
         cpsc_sheet = list(csv.DictReader(f))
     env = dict(os.environ, MOCK_KEY="x", MOCK_FIRECRAWL="fc-test")
     env.pop("FIRECRAWL_API_KEY", None)
-    STATE["feed"].clear()
-    STATE["firecrawl"].clear()
+    for name in ("feed", "lists", "firecrawl"):
+        STATE[name].clear()
     asked = len(STATE["asked"])
     cmd = [sys.executable, C.find("fresh_set.py"), "all", "--config", cfg_path, "--work", work, "--out", out,
            "--sft", sft, "--data", DATA]
@@ -586,78 +865,121 @@ def test_firecrawl_pipeline(tmp, port):
           (p.stdout[-900:], p.stderr[-900:]))
     if p.returncode != 0:
         return None
-    au = C.load_jsonl(os.path.join(work, "notices_firecrawl.jsonl"))
-    run = C.load_json(os.path.join(work, "firecrawl", "run.json"))
-    reads = [b["url"] for _, b in STATE["firecrawl"]]
-    order = sorted((au_url(k) for k in AU if k != 229), key=lambda u: (F.G.stable_hash(cfg["seed"], "notice", u), u))
-    bad = {au_url(203): "page_without_hazard", au_url(207): "page_http_404"}
-    check("firecrawl: pages read in the seed's order until 12 notices are taken; unreadable ones skipped and counted",
-          len(au) == 12 and reads == order[:len(reads)] and len(reads) == 12 + sum(u in bad for u in reads)
-          and run["pages_read"] == run["credits_used"] == len(reads) and run["recalls_listed"] == 29
-          and run["pages_not_used"] == {w: 1 for u, w in sorted(bad.items(), key=lambda x: x[1]) if u in reads}
-          and len(STATE["feed"]) == 4 and [n["url"] for n in au] == [u for u in reads if u not in bad], run)
+    url_of, host = {"accc": au_url, "opss": uk_url, "hc": ca_url}, {"accc": "productsafety", "opss": "gov.uk",
+                                                                     "hc": "canada.ca"}
+    gone = {"accc": {229}, "opss": {329}, "hc": set()}  # listed outside the window
     rep = C.load_json(os.path.join(out, "report.json"))
     src = {s["key"]: s for s in rep["sources"]}
     rows = C.load_jsonl(os.path.join(out, "fresh.jsonl"))
-    au_rows = [r for r in rows if r["notice"].startswith("accc_")]
-    last = [int(n["pra"].split("/")[1]) % 10 for n in au]
-    keep = sum(d in (0, 4, 6) for d in last)
-    check("firecrawl pipeline: the report counts each source, and the ACCC's kept pairs pass every check",
-          src["accc"]["chosen"] == 12 and src["accc"]["pairs"] == keep == len(au_rows) // 2
-          and src["accc"]["in_window"] == 29 and src["accc"]["pages_read"] == run["pages_read"]
-          and src["cpsc"]["chosen"] == 30 and rep["notices_chosen"] == 42 and rep["notices_in_window"] == 69
-          and rep["pairs"] == src["cpsc"]["pairs"] + src["accc"]["pairs"]
-          and src["accc"]["pairs_written"] == 12 - sum(last.count(d) for d in (7, 5, 3, 2)), rep["sources"])
+    wrong, last = {}, {}
+    for key, spec in SOURCES.items():
+        taken = C.load_jsonl(os.path.join(work, f"notices_{key}.jsonl"))
+        run = C.load_json(os.path.join(work, "firecrawl", key, "run.json"))
+        reads = [b["url"] for _, b in STATE["firecrawl"] if host[key] in b["url"]]
+        order = sorted((url_of[key](k) for k in spec["ks"] if k not in gone[key]),
+                       key=lambda u: (F.G.stable_hash(cfg["seed"], "notice", u), u))
+        bad = {url_of[key](k): why for k, why in spec["bad"].items()}
+        last[key] = [k_of(n["url"]) % 10 for n in taken]
+        mine = [r for r in rows if r["id"].startswith(spec["id"])]
+        tests = {
+            "12 notices, read in the seed's order": len(taken) == 12 and reads == order[:len(reads)],
+            "unusable pages skipped and counted": len(reads) == 12 + sum(u in bad for u in reads)
+            and run["pages_not_used"] == dict(collections.Counter(bad[u] for u in reads if u in bad))
+            and [n["url"] for n in taken] == [u for u in reads if u not in bad],
+            "run.json": run["pages_read"] == run["credits_used"] == len(reads) and run["listed"] == spec["listed"],
+            "report": src[key]["chosen"] == 12 and src[key]["in_window"] == spec["listed"]
+            and src[key]["pages_read"] == len(reads) and src[key]["code"] == spec["id"][-2:]
+            and src[key]["pairs"] == sum(d in (0, 4, 6) for d in last[key]) == len(mine) // 2
+            and src[key]["pairs_written"] == 12 - sum(last[key].count(d) for d in (7, 5, 3, 2)),
+        }
+        wrong.update({f"{key}: {t}": (len(reads), run) for t, ok in tests.items() if not ok})
+    check("firecrawl: for each regulator, pages read in the seed's order until 12 notices are taken, the unusable "
+          "ones skipped and counted, and the report's counts", not wrong, wrong)
+    check("firecrawl: each list asked for once (4 pages of the ACCC's feed, 4 of GOV.UK's search, Canada's file)",
+          len(STATE["feed"]) == 4 and len(STATE["lists"]) == 5, (STATE["feed"], STATE["lists"]))
+    check("firecrawl pipeline: the report's totals over the four regulators",
+          src["cpsc"]["chosen"] == 30 and rep["notices_chosen"] == 66 and rep["notices_in_window"] == 128
+          and rep["pairs"] == sum(s["pairs"] for s in rep["sources"]) and [s["key"] for s in rep["sources"]]
+          == ["cpsc", "accc", "opss", "hc"], rep["sources"])
     used = C.load_jsonl(os.path.join(out, "notices.jsonl"))
-    check("firecrawl pipeline: the repo keeps an Australian notice as its address, PRA number, date and title only",
-          any(n["source"] == "accc" for n in used)
-          and all(set(n) == {"id", "source", "number", "pra", "date", "title", "url"} for n in used
-                  if n["source"] == "accc") and all("hazard" in n for n in used if n["source"] == "cpsc"))
-    check("firecrawl pipeline: Australian items are named after their PRA number, in eval.py's --extra format",
-          au_rows and all(re.fullmatch(r"fresh_AU2026-20\d\d\d_[up]", r["id"])
-                          and r["id"] == f"fresh_{r['notice'][5:]}_{r['kind'][0]}" for r in au_rows), au_rows[:1])
+    keys = {"accc": "pra", "opss": "psd", "hc": "ra"}
+    check("firecrawl pipeline: the repo keeps the other regulators' notices as address, number, date and title only",
+          {n["source"] for n in used} == {"cpsc", "accc", "opss", "hc"}
+          and all(set(n) == {"id", "source", "number", keys[n["source"]], "date", "title", "url"} for n in used
+                  if n["source"] != "cpsc") and all("hazard" in n for n in used if n["source"] == "cpsc"))
+    pattern = {"fresh_AU": r"fresh_AU2026-20\d\d\d_[up]", "fresh_UK": r"fresh_UK26\d\d-03\d\d_[up]",
+               "fresh_CA": r"fresh_CA834\d\d_[up]"}
+    named = [r for r in rows if not r["notice"].startswith("cpsc_")]
+    check("firecrawl pipeline: the other regulators' items are named after their own numbers, in eval.py's --extra "
+          "format", named and all(re.fullmatch(pattern[r["id"][:8]], r["id"])
+                                  and r["id"] == f"fresh_{r['notice'].split('_', 1)[1]}_{r['kind'][0]}" for r in named),
+          named[:1])
     writer = {u for m, s, u in STATE["asked"][asked:] if m == "mock-writer"}
     judges = [u for m, s, u in STATE["asked"][asked:] if m != "mock-writer"]
+    heads = collections.Counter(u.split("\n", 1)[0] for u in writer)
     earlier = C.load_jsonl(os.path.join(tmp, "fresh", "fresh.jsonl"))
-    check("firecrawl pipeline: only the 12 Australian notices go to the writer and only their items to the judges; "
-          "the CPSC's items are the same as before",
-          len(writer) == 12
-          and all(u.startswith("Below is a product recall notice from the Australian") for u in writer)
-          and judges and all(re.search(r"gadget 2\d\d", u, re.I) for u in judges)
-          and [r for r in rows if not r["notice"].startswith("accc_")] == earlier, (len(writer), len(judges)))
+    check("firecrawl pipeline: 12 notices of each regulator go to the writer under its own name, only their items "
+          "go to the judges, and the CPSC's items are the same as before",
+          len(writer) == 36 and heads == {
+              "Below is a product recall notice from the Australian Competition and Consumer Commission.": 12,
+              "Below is a product recall notice from the UK's Office for Product Safety and Standards.": 12,
+              "Below is a product recall notice from Health Canada.": 12}
+          and judges and all(re.search(r"gadget [234]\d\d", u, re.I) for u in judges)
+          and [r for r in rows if r["notice"].startswith("cpsc_")] == earlier, (len(writer), heads))
     with open(os.path.join(work, "review.csv"), newline="") as f:
         sheet = list(csv.DictReader(f))
-    check("firecrawl pipeline: the hand-check sheet keeps the CPSC's sample with its verdicts and adds 4 from the "
-          "ACCC's notices", sheet[:len(cpsc_sheet)] == cpsc_sheet and len(sheet) == len(cpsc_sheet) + 4
-          and all(r["id"].startswith("fresh_AU") for r in sheet[len(cpsc_sheet):])
-          and rep["hand_check"]["sample"] == len(sheet) and src["accc"]["hand_check"]["sample"] == 4
-          and src["cpsc"]["hand_check"]["checked"] == 3, [r["id"] for r in sheet])
+    check("firecrawl pipeline: the hand-check sheet keeps the CPSC's sample with its verdicts and adds 4 from each "
+          "other regulator, in the config's order",
+          sheet[:len(cpsc_sheet)] == cpsc_sheet and len(sheet) == len(cpsc_sheet) + 12
+          and [r["id"][:8] for r in sheet[len(cpsc_sheet):]] == ["fresh_AU"] * 4 + ["fresh_UK"] * 4 + ["fresh_CA"] * 4
+          and rep["hand_check"]["sample"] == len(sheet)
+          and all(src[k]["hand_check"]["sample"] == 4 for k in SOURCES) and src["cpsc"]["hand_check"]["checked"] == 3,
+          [r["id"] for r in sheet])
 
-    before = (STATE["count"], len(STATE["firecrawl"]), len(STATE["feed"]))
+    before = (STATE["count"], len(STATE["firecrawl"]), len(STATE["feed"]), len(STATE["lists"]))
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
-    check("firecrawl rerun: no page, feed or model is asked again, and the set is the same file",
-          p.returncode == 0 and (STATE["count"], len(STATE["firecrawl"]), len(STATE["feed"])) == before
-          and C.sha256_file(os.path.join(out, "fresh.jsonl")) == rep["sha256"], p.stdout[-600:])
+    check("firecrawl rerun: no page, list or model is asked again, and the set is the same file",
+          p.returncode == 0 and (STATE["count"], len(STATE["firecrawl"]), len(STATE["feed"]), len(STATE["lists"]))
+          == before and C.sha256_file(os.path.join(out, "fresh.jsonl")) == rep["sha256"], p.stdout[-600:])
+    one = os.path.join(tmp, "work_one")
+    p = subprocess.run([sys.executable, C.find("fresh_set.py"), "firecrawl", "--source", "opss", "--config", cfg_path,
+                        "--work", one], capture_output=True, text=True, timeout=120, env=env)
+    q = subprocess.run([sys.executable, C.find("fresh_set.py"), "firecrawl", "--source", "nope", "--config", cfg_path,
+                        "--work", one], capture_output=True, text=True, timeout=120, env=env)
+    check("firecrawl --source reads one regulator alone, from Firecrawl's cache of nothing, and an unknown one stops",
+          p.returncode == 0 and sorted(f for f in os.listdir(one) if f.startswith("notices_")) == ["notices_opss.jsonl"]
+          and q.returncode != 0 and "has no regulator 'nope'" in q.stdout + q.stderr, (p.stdout[-300:], q.stderr[-300:]))
     env.pop("MOCK_FIRECRAWL")
     p = subprocess.run([sys.executable, C.find("fresh_set.py"), "firecrawl", "--config", cfg_path, "--work",
                         os.path.join(tmp, "work_nokey")], capture_output=True, text=True, timeout=120, env=env)
-    check("firecrawl without its key lists the feed, then stops before the first page with a clear message",
-          p.returncode != 0 and "MOCK_FIRECRAWL is not set" in p.stdout + p.stderr, (p.stdout[-300:], p.stderr[-300:]))
+    check("firecrawl without its key lists the first regulator's notices, then stops before the first page with a "
+          "clear message", p.returncode != 0 and "MOCK_FIRECRAWL is not set" in p.stdout + p.stderr,
+          (p.stdout[-300:], p.stderr[-300:]))
+    kept = os.path.join(tmp, "work_kept")
+    shutil.copytree(work, kept)
+    before = (STATE["count"], len(STATE["firecrawl"]))
+    p = subprocess.run([sys.executable, C.find("fresh_set.py"), "all", "--config", cfg_path, "--work", kept, "--out",
+                        os.path.join(tmp, "fresh_kept"), "--sft", sft, "--data", DATA],
+                       capture_output=True, text=True, timeout=600, env=env)
+    check("all without the Firecrawl key uses the notices read earlier as they are, and makes the same set",
+          p.returncode == 0 and "MOCK_FIRECRAWL is not set, so the notices read earlier are used as they are" in p.stdout
+          and (STATE["count"], len(STATE["firecrawl"])) == before
+          and C.sha256_file(os.path.join(tmp, "fresh_kept", "fresh.jsonl")) == rep["sha256"], p.stdout[-400:])
     plain = os.path.join(tmp, "work_plain")
     shutil.copytree(os.path.join(tmp, "work"), plain)
     p = subprocess.run([sys.executable, C.find("fresh_set.py"), "all", "--config", cfg_path, "--work", plain, "--out",
                         os.path.join(tmp, "fresh_plain"), "--sft", sft, "--data", DATA],
                        capture_output=True, text=True, timeout=600, env=env)
-    check("all without the Firecrawl key says so and builds the CPSC-only set, the same file as before",
-          p.returncode == 0 and "MOCK_FIRECRAWL is not set, so Australia's notices are left out" in p.stdout
+    check("all without the Firecrawl key and nothing read says so and builds the CPSC-only set, the same file as before",
+          p.returncode == 0 and "MOCK_FIRECRAWL is not set, so the other regulators' notices are left out" in p.stdout
           and C.sha256_file(os.path.join(tmp, "fresh_plain", "fresh.jsonl"))
           == C.sha256_file(os.path.join(tmp, "fresh", "fresh.jsonl")), (p.stdout[-400:], p.stderr[-400:]))
     return os.path.join(out, "fresh.jsonl")
 
 
 def test_page_sources(tmp, fresh):
-    """The page's section when Australia's notices are in the set: both sources and their counts, and each model's
-    accuracy on the questions from each source."""
+    """The page's section when the other regulators' notices are in the set: each regulator and its counts, and
+    each model's accuracy on the questions from each, in a table."""
     import make_results as MR  # noqa: PLC0415
     import test_baselines as P4  # noqa: PLC0415
 
@@ -684,16 +1006,24 @@ def test_page_sources(tmp, fresh):
                                             "correct": right}) + "\n")
     section = MR.fresh_section(results, base, best, fresh_dir)
     src = {s["key"]: s for s in rep["sources"]}
-    check("page: with Australia's notices, the section names both sources and the count from each",
-          "It adds the recall notices that Australia's Competition and Consumer Commission (ACCC) published in the "
-          "same window: its feed listed 29, and Firecrawl read the pages of the ones a fixed seed picked." in section
-          and f"read {src['cpsc']['chosen']} of the CPSC's {src['cpsc']['in_window']} notices and "
-              f"{src['accc']['chosen']} of the ACCC's" in section
-          and f"That left {rep['pairs']} scenes, {src['cpsc']['pairs']} from the CPSC's notices and "
-              f"{src['accc']['pairs']} from the ACCC's, and {rep['items']} questions" in section, section[:1600])
-    check("page: each model's accuracy on the questions from Australian notices and on the CPSC's",
-          "the base model answers 0.0% of the questions from Australian notices right and ours 100.0%; on the "
-          "questions from the CPSC's notices it is 100.0% and 100.0%." in section, section[-800:])
+    check("page: with the other regulators' notices, the section names each and the count from each",
+          "It adds the recall notices that Australia's Competition and Consumer Commission (ACCC), the UK's Office "
+          "for Product Safety and Standards (OPSS) and Health Canada published in the same window. Their own lists "
+          "held 29, 29 and 30, and Firecrawl read the pages of the ones a fixed seed picked." in section
+          and f"read {src['cpsc']['chosen']} of the CPSC's {src['cpsc']['in_window']} notices, 12 of the ACCC's, 12 "
+              "of the OPSS's and 12 of Health Canada's, and wrote one scene" in section
+          and f"That left {rep['pairs']} scenes and {rep['items']} questions, half of them unsafe; the last table "
+              "gives each regulator's share." in section, section[:1800])
+    want = [f"| {name} | {s['in_window']} | {s['chosen']} | {s['pairs']} | {s['items']} | {b} | 100.0% |"
+            for name, s, b in (("CPSC, United States", src["cpsc"], "100.0%"), ("ACCC, Australia", src["accc"], "0.0%"),
+                               ("OPSS, United Kingdom", src["opss"], "100.0%"), ("Health Canada", src["hc"], "100.0%"))]
+    check("page: a table of each regulator's counts and each model's accuracy on its questions, over every condition "
+          "and seed", all(w in section for w in want) and section.index(want[0]) < section.index(want[3]),
+          section[-1200:])
+    os.rename(os.path.join(folder, f"eval_base_seed{MR.SEEDS[0]}_raw.jsonl"), os.path.join(folder, "moved"))
+    check("page: without the per-answer files the table's accuracy columns are dashes",
+          "| ACCC, Australia | 29 | 12 |" in MR.fresh_section(results, base, best, fresh_dir)
+          and "| - | - |" in MR.fresh_section(results, base, best, fresh_dir))
     words = max(len(p.split()) for p in section.split("\n\n") if not p.lstrip().startswith("|"))
     check("page: no paragraph of the section is over 120 words", words <= 120, words)
 
@@ -809,6 +1139,8 @@ if __name__ == "__main__":
         made_au = None
         try:
             test_accc_units(srv.server_address[1])
+            test_uk_ca_units()
+            test_firecrawl_concurrency(folder)
             test_firecrawl_stops(folder)
             made = test_pipeline(folder, srv.server_address[1])
             if made:
