@@ -292,6 +292,10 @@ def test_pipeline(tmp):
     flawed_card = D.card(rep, cfg, D.hand_check(helper))
     check("dataset card: wrong labels and other flaws are reported apart",
           "found 1 with a wrong label, and 1 more where the label is right but" in flawed_card)
+    reread = D.card(rep, cfg, D.hand_check(helper), second_read=3)
+    check("dataset card: verdicts changed after a second read are said to be, and only then",
+          "The author changed 3 verdicts after a second read by Claude" in reread
+          and "Every verdict is the author's." in reread and "second read" not in flawed_card)
     p3 = subprocess.run(tool + ["--summary"], capture_output=True, text=True, timeout=60)
     check("review.py: --summary counts the verdicts", "4 of" in p3.stdout and "1 with a wrong label, 1 flawed" in p3.stdout, p3.stdout)
 

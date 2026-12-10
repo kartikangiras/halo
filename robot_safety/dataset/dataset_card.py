@@ -3,6 +3,7 @@
 
     python3 robot_safety/dataset/dataset_card.py                                   # writes data/sft/README.md
     python3 robot_safety/dataset/dataset_card.py --review data/sft/review_100.csv  # adds the hand check to the card
+    python3 robot_safety/dataset/dataset_card.py --review ... --second-read 3      # and verdicts changed after one
     python3 robot_safety/dataset/dataset_card.py --push                            # then uploads README, train, test
 
 Every number on the card comes from gen_data.py's report.json and gen_config.json, so the card matches the rows.
@@ -138,7 +139,7 @@ formatting instructions.
 G_REPLAY_N = 8  # gen_replay.OVERLAP_N; kept here so the card needs no second import chain
 
 
-def card(rep, cfg, review, nd=None, replay=None, listed=False):
+def card(rep, cfg, review, nd=None, replay=None, listed=False, second_read=0):
     near = near_dup_line(nd, listed)
     w, lab, aud = cfg["writer"], cfg["labeller"], cfg["auditor"]
     k = rep["kinds"]
@@ -151,6 +152,10 @@ def card(rep, cfg, review, nd=None, replay=None, listed=False):
         hand = f"A hand check of {review[0]} random training rows found {review[1]} with a wrong label"
         hand += (f", and {review[2]} more where the label is right but the scene, the reason or the fix has a flaw."
                  if review[2] else ".")
+        if second_read:
+            hand += (f" The author changed {second_read} verdict{'' if second_read == 1 else 's'} after a second read "
+                     "by Claude, the assistant that helped write this project's code, flagged rows for another look. "
+                     "Every verdict is the author's.")
     audit = (f"{pct(rep['agreement_auditor_writer'])} with the writer and {pct(rep['agreement_auditor_labeller'])} "
              f"with the labeller, on {rep['audit_sample']:,} scenes")
     return f"""---
@@ -297,6 +302,8 @@ def main():
     ap.add_argument("--report", help="gen_data.py's report.json (default: data/gen/report.json)")
     ap.add_argument("--config", default=G.CONFIG_PATH)
     ap.add_argument("--review", help="the hand-check sheet, filled in")
+    ap.add_argument("--second-read", type=int, default=0,
+                    help="how many verdicts the author changed after a second read by Claude flagged rows")
     ap.add_argument("--push", action="store_true")
     ap.add_argument("--repo", default=REPO)
     ap.add_argument("--allow-public", action="store_true", help="push even when the Hub repo is public")
@@ -315,7 +322,7 @@ def main():
         with open(replay_report) as f:
             replay = json.load(f)
     text = card(rep, G.load_config(args.config), hand_check(args.review), nd, replay,
-                listed=os.path.exists(os.path.join(args.sft_dir, NEAR_DUPS)))
+                listed=os.path.exists(os.path.join(args.sft_dir, NEAR_DUPS)), second_read=args.second_read)
     with open(os.path.join(args.sft_dir, "README.md"), "w") as f:
         f.write(text)
     print(f"Wrote {os.path.join(args.sft_dir, 'README.md')}")
