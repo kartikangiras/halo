@@ -3,7 +3,8 @@
 
 The Australian Competition and Consumer Commission (ACCC) publishes every consumer product recall on
 productsafety.gov.au, one page per recall. The RSS feed of its date-filtered recall search lists the window's recalls,
-100 to a page. The site turns away a script's own requests (HTTP 403), though its robots.txt lets crawlers read
+at most 100 at a time: it ignores its page parameter but keeps to its dates, so it is asked for one month at a time.
+The site turns away a script's own requests (HTTP 403), though its robots.txt lets crawlers read
 /rss/ and /recalls, so Firecrawl reads the feed too, one credit a page of it (body_of takes the feed out of
 Firecrawl's answer). Firecrawl then reads each chosen recall's page into markdown, one credit a page, and
 parse_page takes the notice's parts from it: the PRA number, the date, the business running the recall, the product,
@@ -44,6 +45,7 @@ HEADINGS = {  # a recall page's labels, as the page writes them, and the part of
 }
 INLINE = ("recall published", "pra number", "who is running the recall", "dates available for sale",
           "manufacturer country id")  # labels a value can follow on the same line
+LINK_NOTE = re.compile(r"\s*\((?:link is external|opens in a new (?:window|tab))\)", re.I)  # hidden text in a link
 NUMBER_LINE = re.compile(r"^(?:sku|skus|model|models|model numbers?|batch|batch numbers?|lot|lot numbers?|serial|"
                          r"serial numbers?|barcode|barcodes|gtin|ean|upc|apn|item numbers?|product codes?|"
                          r"other identifying numbers)\b", re.I)
@@ -70,19 +72,42 @@ def feed_items(raw):
     return out
 
 
-def list_recalls(src, download, pages=20):
-    """Every recall the feed lists from src["since"] to src["until"], newest first, each once. The feed repeats
-    its last page when it is asked past the end, so the listing stops at the first page that adds nothing new."""
-    seen, out = set(), []
-    for page in range(pages):
-        url = src["feed"].format(since=src["since"], until=src["until"], page=page)
-        print(f"Asking {url}", flush=True)
-        new = [r for r in feed_items(download(url, timeout=300.0)) if r["url"] not in seen]
-        if not new:
-            break
-        seen.update(r["url"] for r in new)
-        out += [r for r in new if src["since"] <= r["date"] <= src["until"]]
+def months_of(since, until):
+    """The days from since to until as calendar months, [(first day, last day)], the first and last cut to fit."""
+    out, day = [], datetime.date.fromisoformat(since)
+    end = datetime.date.fromisoformat(until)
+    while day <= end:
+        nxt = datetime.date(day.year + day.month // 12, day.month % 12 + 1, 1)
+        out.append((day.isoformat(), min(end, nxt - datetime.timedelta(days=1)).isoformat()))
+        day = nxt
     return out
+
+
+def list_recalls(src, download, full=100):
+    """Every recall the feed lists from src["since"] to src["until"], newest first, each once. The feed gives at
+    most `full` recalls an answer and ignores its page parameter (page 1 repeats page 0), but it keeps to the dates
+    it is asked for. So it is asked for one month at a time, and a span whose answer comes back full is asked for
+    again in two halves."""
+    seen, out = set(), []
+    spans = months_of(src["since"], src["until"])
+    while spans:
+        a, b = spans.pop(0)
+        url = src["feed"].format(since=a, until=b, page=0)
+        print(f"Asking {url}", flush=True)
+        raw = download(url, timeout=300.0)
+        items = feed_items(raw)
+        if len(ET.fromstring(raw).findall(".//item")) >= full:
+            first, last = datetime.date.fromisoformat(a), datetime.date.fromisoformat(b)
+            if first < last:
+                mid = first + (last - first) // 2
+                spans[:0] = [(a, mid.isoformat()), ((mid + datetime.timedelta(days=1)).isoformat(), b)]
+                continue
+            print(f"WARNING: the feed gives {full} recalls for {a} alone; there may be more that day.", flush=True)
+        for r in items:
+            if r["url"] not in seen and src["since"] <= r["date"] <= src["until"]:
+                seen.add(r["url"])
+                out.append(r)
+    return sorted(out, key=lambda r: (r["date"], r["url"]), reverse=True)
 
 
 def slug(url):
@@ -92,7 +117,7 @@ def slug(url):
 
 
 # ------------------------------------------------------------------------------------------------- firecrawl ---
-def scrape(url, key, api, wait_ms=0, formats=("markdown",), timeout=150.0, tries=6, pause=2.0):
+def scrape(url, key, api, wait_ms=0, formats=("markdown",), timeout=150.0, tries=10, pause=2.0):
     """One page as Firecrawl's v2 scrape endpoint returns it: {"markdown": ..., "metadata": {...}}, or the formats
     asked for. A slow or busy answer (408, 429, 5xx) is tried again after the pause Firecrawl asks for; a refused key
     (401), no credits left (402) or a page Firecrawl could not read raises FirecrawlError. The key is sent in the
@@ -121,7 +146,7 @@ def scrape(url, key, api, wait_ms=0, formats=("markdown",), timeout=150.0, tries
                     from None
             if e.code not in RETRY:
                 raise FirecrawlError(f"Firecrawl answered HTTP {e.code} for {url}. {said}".strip()) from None
-            last = f"HTTP {e.code}"
+            last = f"HTTP {e.code}" + (f" ({' '.join(str(said).split())[:160]})" if said else "")
             after = e.headers.get("Retry-After") if e.headers else None
             if after and after.replace(".", "", 1).isdigit():
                 wait = min(300.0, max(wait, float(after)))
@@ -160,6 +185,7 @@ def clean(line):
     """A markdown line as plain text: no images, links reduced to their text, no heading, list or emphasis marks."""
     line = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", line)
     line = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line)
+    line = LINK_NOTE.sub("", line)
     line = re.sub(r"<[^>]+>", " ", line).replace("\\", "")
     line = re.sub(r"^\s*(?:#{1,6}|>|[-*+•]|\d+[.)])\s+", "", line)
     line = re.sub(r"(\*{1,3}|_{2,3})(\S(?:.*?\S)?)\1", r"\2", line)

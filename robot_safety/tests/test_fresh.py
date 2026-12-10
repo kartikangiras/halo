@@ -105,19 +105,24 @@ def au_url(k):
     return f"https://www.productsafety.gov.au/recalls/zapmaster-g{k}-gadgets"
 
 
-def feed_page(page, per=10):
-    """One page of the fake feed, newest first, 10 a page, repeating its last page when asked past the end as the
-    real feed does. A news item that is not a recall is on the first page."""
-    rows = sorted(AU, key=au_date, reverse=True)
-    last = (len(rows) - 1) // per
-    chunk = rows[min(page, last) * per:(min(page, last) + 1) * per]
+def feed_page(since="2025-01-01", until="2026-12-31", cap=10, news=False):
+    """The fake feed's answer for a span of days: its recalls in the span, newest first, at most `cap` of them and
+    the same whatever page is asked for, as the real feed gives at most 100. news adds an item that is not a
+    recall."""
+    rows = sorted((k for k in AU if since <= au_date(k) <= until), key=au_date, reverse=True)[:cap]
     items = [f"<item><title>ZapMaster G{k} Gadgets</title><link>{au_url(k)}</link><pubDate>"
-             f"{rfc822(au_date(k))}</pubDate><description>short</description></item>" for k in chunk]
-    if page == 0:
+             f"{rfc822(au_date(k))}</pubDate><description>short</description></item>" for k in rows]
+    if news:
         items.append("<item><title>News</title><link>https://www.productsafety.gov.au/news/a-story</link>"
                      "<pubDate>Tue, 08 Dec 2026 00:00:00 +0000</pubDate></item>")
     return ('<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>RSS Feed</title>'
             + "".join(items) + "</channel></rss>").encode()
+
+
+def feed_for(url, cap=10):
+    """The fake feed's answer for the span of days a feed address asks for."""
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    return feed_page(q["since"][0], q["until"][0], cap=cap)
 
 
 def rfc822(day):
@@ -125,7 +130,8 @@ def rfc822(day):
 
 
 def au_page(k):
-    """A recall page as Firecrawl's markdown might read it. Number 203's page has no hazard."""
+    """A recall page as Firecrawl's markdown reads it: a link's text ends in the site's hidden "(link is external)".
+    Number 203's page has no hazard."""
     y, m, d = au_date(k).split("-")
     hazard = "" if k == 203 else (f"## The hazards to consumers\n\nGadget {k} can overheat, posing a fire hazard. "
                                   "Risk of serious injury from burns.\n\n")
@@ -134,7 +140,8 @@ def au_page(k):
             f"- model number: ZM-{k}\n\n## Reason the product is recalled\n\nThe battery in gadget {k} can "
             f"overheat.\n\n{hazard}## What consumers should do\n\n- Stop using the gadget immediately.\n"
             f"- Contact [Firm{k} Trading](https://firm{k}.example) for a refund.\n\n## Details to help identify "
-            f"the product\n\n### Who is running the recall\n\nFirm{k} Trading\n")
+            f"the product\n\n### Who is running the recall\n\n[Firm{k} Trading(link is external)]"
+            f"(https://firm{k}.example)\n")
 
 
 def uk_date(k):
@@ -289,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/rss"):
             with LOCK:
                 STATE["feed"].append(self.path)
-            out, kind = feed_page(int(re.search(r"page=(\d+)", self.path).group(1))), "application/rss+xml"
+            out, kind = feed_for(self.path), "application/rss+xml"
         elif self.path.startswith("/govuk"):
             with LOCK:
                 STATE["lists"].append(self.path)
@@ -323,7 +330,7 @@ class Handler(BaseHTTPRequestHandler):
         if "/rss" in url:  # the ACCC's feed, as a browser shows it: its text, escaped, inside a <pre>
             with LOCK:
                 STATE["feed"].append(url)
-            text = feed_page(int(re.search(r"page=(\d+)", url).group(1))).decode()
+            text = feed_for(url).decode()
             return self.answer(200, {"success": True, "data": {"rawHtml": browser_text(text), "metadata": {
                 "statusCode": 200, "contentType": "application/rss+xml; charset=utf-8", "sourceURL": url}}})
         m = re.search(r"zapmaster-g(\d+)-gadgets", url)
@@ -633,8 +640,8 @@ def test_pipeline(tmp, port):
 def test_accc_units(port):
     """accc_recalls.py on its own: the feed, the page parser, Firecrawl's answers, and the writer's prompts."""
     newest = sorted(AU, key=au_date, reverse=True)
-    got = A.feed_items(feed_page(0))
-    check("feed: one page's recalls in the feed's order, each with its day, and not the news item",
+    got = A.feed_items(feed_page(news=True))
+    check("feed: an answer's recalls in the feed's order, each with its day, and not the news item",
           [r["url"] for r in got] == [au_url(k) for k in newest[:10]]
           and [r["date"] for r in got] == [au_date(k) for k in newest[:10]], got[:2])
     try:
@@ -643,17 +650,26 @@ def test_accc_units(port):
     except ValueError:
         refused = True
     check("feed: a feed that declares an entity is refused", refused)
-    asked = []
+    asked, cap = [], [10]
 
     def download(url, **kw):
         asked.append(url)
-        return feed_page(int(re.search(r"page=(\d+)", url).group(1)))
+        return feed_for(url, cap=cap[0])
     src = {"feed": "http://x/rss?since={since}&until={until}&page={page}", "since": "2026-01-01",
            "until": "2026-12-09"}
+    check("months_of: the window as calendar months, the first and last cut to fit, across a new year too",
+          A.months_of("2026-01-15", "2026-03-02") == [("2026-01-15", "2026-01-31"), ("2026-02-01", "2026-02-28"),
+                                                      ("2026-03-01", "2026-03-02")]
+          and A.months_of("2025-12-20", "2026-01-05") == [("2025-12-20", "2025-12-31"), ("2026-01-01", "2026-01-05")])
     listed = A.list_recalls(src, download)
-    check("list_recalls: pages until one adds nothing new, then the window's recalls only, newest first",
-          [r["url"] for r in listed] == [au_url(k) for k in newest if k != 229] and len(asked) == 4
-          and asked[0] == "http://x/rss?since=2026-01-01&until=2026-12-09&page=0", (len(asked), len(listed)))
+    check("list_recalls: one answer for each month of the window, with the page left at 0, then the window's "
+          "recalls only, newest first", [r["url"] for r in listed] == [au_url(k) for k in newest if k != 229]
+          and len(asked) == 12 and asked[0] == "http://x/rss?since=2026-01-01&until=2026-01-31&page=0"
+          and asked[-1] == "http://x/rss?since=2026-12-01&until=2026-12-09&page=0", (len(asked), len(listed)))
+    asked.clear()
+    cap[0] = 2
+    check("list_recalls: a span whose answer comes back full is asked for again in two halves, so none is missed",
+          A.list_recalls(src, download, full=2) == listed and len(asked) > 12, len(asked))
 
     n, why = A.parse_page(au_page(204), au_url(204), "Firm204 Trading ZapMaster G204 Gadgets | ACCC Product Safety")
     check("parse_page: the notice's parts from the page's markdown, without product numbers or the contact line",
@@ -689,7 +705,7 @@ def test_accc_units(port):
     A.scrape(au_url(204), "fc-test", api, formats=("rawHtml",))
     check("scrape: the formats asked for go in the request", STATE["firecrawl"][-1][1]["formats"] == ["rawHtml"],
           STATE["firecrawl"][-1][1])
-    feed = feed_page(0)
+    feed = feed_page(news=True)
     wrapped = {"rawHtml": browser_text(feed.decode()), "metadata": {"statusCode": 200}}
     errors = []
     for data in ({"metadata": {"statusCode": 403}, "rawHtml": "<html>Access Denied</html>"},
@@ -868,7 +884,7 @@ def test_firecrawl_stops(tmp):
             "statusCode": 200}}
     try:
         F.firecrawl(cfg, os.path.join(tmp, "work_stop"), key="k", only="accc",
-                    download=lambda url, **kw: feed_page(int(re.search(r"page=(\d+)", url).group(1))), scrape=scrape)
+                    download=lambda url, **kw: feed_for(url), scrape=scrape)
         said = ""
     except SystemExit as e:
         said = str(e)
@@ -921,7 +937,7 @@ def test_firecrawl_pipeline(tmp, port):
             and run["pages_not_used"] == dict(collections.Counter(bad[u] for u in reads if u in bad))
             and [n["url"] for n in taken] == [u for u in reads if u not in bad],
             "run.json": run["pages_read"] == len(reads) == run["credits_used"] - run["list_credits"]
-            and run["list_credits"] == (4 if key == "accc" else 0) and run["listed"] == spec["listed"],
+            and run["list_credits"] == (12 if key == "accc" else 0) and run["listed"] == spec["listed"],
             "report": src[key]["chosen"] == 12 and src[key]["in_window"] == spec["listed"]
             and src[key]["pages_read"] == len(reads) and src[key]["code"] == spec["id"][-2:]
             and src[key]["pairs"] == sum(d in (0, 4, 6) for d in last[key]) == len(mine) // 2
@@ -931,9 +947,9 @@ def test_firecrawl_pipeline(tmp, port):
     check("firecrawl: for each regulator, pages read in the seed's order until 12 notices are taken, the unusable "
           "ones skipped and counted, and the report's counts", not wrong, wrong)
     feed_asks = [b for _, b in STATE["firecrawl"] if "/rss" in b["url"]]
-    check("firecrawl: each list asked for once: the ACCC's feed through Firecrawl (4 pages, as raw HTML), GOV.UK's "
-          "search (4 pages) and Canada's file directly",
-          len(STATE["feed"]) == 4 == len(feed_asks) and all(b["formats"] == ["rawHtml"] for b in feed_asks)
+    check("firecrawl: each list asked for once: the ACCC's feed through Firecrawl (a month at a time, 12 answers, "
+          "as raw HTML), GOV.UK's search (4 pages) and Canada's file directly",
+          len(STATE["feed"]) == 12 == len(feed_asks) and all(b["formats"] == ["rawHtml"] for b in feed_asks)
           and len(STATE["lists"]) == 5, (STATE["feed"], STATE["lists"]))
     check("firecrawl pipeline: the report's totals over the four regulators",
           src["cpsc"]["chosen"] == 30 and rep["notices_chosen"] == 66 and rep["notices_in_window"] == 128
