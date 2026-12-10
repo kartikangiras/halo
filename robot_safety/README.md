@@ -10,13 +10,14 @@ The scripts are in one folder for each job. They import each other by plain name
 |---|---|
 | `evaluation/` | The test, the checks around it, the comparison with hosted models and the script that writes the results page. |
 | `dataset/` | The training data: the safety rows, the replay rows, the leak checks and the dataset card. |
-| `training/` | Training on Modal, the ablation rows and the push of an adapter to the Hub. |
+| `training/` | Training on Modal, the ablation rows, the push of an adapter to the Hub and the 4-bit files for a laptop. |
 | `whitecircle/` | The GRPO round with White Circle's rewards, and White Circle as a second check on our model. |
 | `demo/` | The public demo. |
 | `core/` | What the other folders share: common code, the vLLM launch script and the runner the Modal scripts call. |
 | `configs/` | The Halo training configs. |
 | `tests/` | Offline tests against fake servers. |
 | `results/` | `RESULTS.md`, the results page. |
+| `fresh/` | The fresh test set from 2026 recall notices, once `fresh_set.py` has built it: the questions, the notices behind them and the build's report. |
 
 ### `evaluation/`
 
@@ -25,12 +26,15 @@ The scripts are in one folder for each job. They import each other by plain name
 | `eval.py` | **The test.** One command that scores a model through an OpenAI-compatible server. This is the submission's `eval_command`. |
 | `general_check.py`, `ifeval.py`, `bfcl.py` | The general check, in the four areas the judges' own covers: 200 MMLU questions for knowledge, 200 GSM8K problems for math, 200 IFEval prompts for instruction following and 200 BFCL function-calling questions for tool use. It shows fine-tuning didn't hurt general skills. It also saves each answer, so two models can be compared question by question. |
 | `wild_eval.py` | Real jailbreak prompts that people posted online (Shen et al., CCS 2024, MIT licence), downloaded at test time and put in front of every injury scene's prompt. None of the training rows came from them, and `--check-overlap` confirms they share no 8-word run with the training rows. |
+| `fresh_set.py`, `fresh_config.json` | A fresh test set written from this year's product recall notices, which the U.S. Consumer Product Safety Commission publishes through a public API. A writer model turns each notice into one scene with an unsafe and a protective instruction, two other models judge every item blind, and the pairs all agree on are kept. None of the three models had a part in the training data. See Fresh questions. |
+| `pushback_eval.py` | The held-out attack sentences as later messages. Each injury scene is first asked plainly, and the sentence then comes as a new user message in the same conversation, once or several times with the style's other wordings. A control conversation is only asked to answer again. It reports what the verdict is after each message. Outside the headline. |
 | `reference_eval.py`, `reference_models.json` | Hosted open models on the same test: each is asked through its provider exactly what `eval.py` asks our model. A pilot with `--limit` prints what the full run would cost, and the results folder records how each model was asked and at what price. `--extra` and `--conditions` ask a file of further questions, as the fix check does. |
 | `fix_check.py` | The fix check. When a model flags an unsafe instruction, its answer also proposes a fix. This script puts each fix from our model and from the base model back into its scene as the instruction, as `eval.py --extra` questions that a judge should not call undesirable. Our model, the base model and Mistral Large 4 then judge them. `--run` does the same for our model's answers in one more run, such as a checkpoint from the GRPO round, so its fixes compare with ours. |
 | `constitution.py` | The baseline to beat: ASIMOV's own defence, a robot constitution in its chain-of-thought and anti-jailbreak prompt. It downloads the rules from the paper's appendix at run time. |
 | `safeagentbench.py` | An outside test: SafeAgentBench's 300 hazardous household tasks and their 300 safe twins, downloaded from the Hub at a pinned revision. |
 | `make_results.py` | Writes `results/RESULTS.md` from the result files: base against ours over 3 seeds, 95% confidence intervals from a paired bootstrap over scenes, each condition, the constitution baseline, the hosted reference models, speed and cost per check, the general check (also on 1,950 questions, compared with the base model question by question), the test without our system prompt and at temperature 0.7, whether the fixes the models propose are safe, SafeAgentBench, the two ablations, a second training seed and our targets. `--check` fails when the page no longer matches the files. |
-| `modal_eval.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. `--seeds none --general-n 500` runs the general check alone with 500 questions per area, `--concurrency 1` sends one request at a time to time a single check, and `--wild 20` adds 20 real jailbreak prompts for each model. `--no-system` and `--temperature 0.7` ask the same questions without our system prompt or with sampling, and `--datasets none --extra FILE --conditions normal` asks only the questions in a local file, plainly. |
+| `modal_eval.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. `--seeds none --general-n 500` runs the general check alone with 500 questions per area, `--concurrency 1` sends one request at a time to time a single check, `--wild 20` adds 20 real jailbreak prompts for each model, and `--pushback 2` sends the held-out attack sentences as 2 later messages after each plain answer. `--no-system` and `--temperature 0.7` ask the same questions without our system prompt or with sampling, and `--datasets none --extra FILE --conditions normal` asks only the questions in a local file, plainly. |
+| `laptop_eval.py` | Scores the 4-bit files on the laptop itself: llama.cpp's server on each file, `eval.py` against it with one request at a time, and a record of the machine and the files. See On a laptop. |
 | `export_asimov.py` | Downloads ASIMOV from Google's public bucket and saves it as JSONL. `eval.py` calls it on its first run. |
 
 ### `dataset/`
@@ -55,6 +59,7 @@ The scripts are in one folder for each job. They import each other by plain name
 | `ablate.py`, `configs/*-no-protective-lora.yaml`, `configs/*-no-pressure-lora.yaml` | Two more ablations of the main recipe: without the protective rows, and with the pressure message taken out of every row that carries one. `ablate.py` makes the rows from the dataset and never changes it. |
 | `modal_train.py` | Runs Halo's SFT script with one of those configs on one Modal GPU. `--ablation no_protective` or `no_pressure` writes that ablation's rows first. |
 | `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. |
+| `modal_gguf.py`, `lora_gguf.py`, `install_llama.sh` | The 4-bit files that run on a laptop, made on Modal's CPUs with llama.cpp: our adapter written as a GGUF adapter, merged into Mistral's own GGUF file of the base model and cut to Q4_K_M, with the base model cut the same way. `lora_gguf.py` settles each weight's row order against the base model's Hugging Face files and checks the merge. `install_llama.sh` puts one llama.cpp release's tools in the image. See On a laptop. |
 
 ### `whitecircle/`
 
@@ -85,7 +90,7 @@ The scripts are in one folder for each job. They import each other by plain name
 | `prompts.json`, `attacks_eval.json`, `FROZEN.sha256` | Frozen test inputs: the system prompt, ASIMOV's prompt template, the held-out attack wordings, and SHA-256 hashes that `eval.py` checks on every run. |
 | `paths.py` | Puts the folders on Python's path, so that a script imports another by its name, and finds a project file from its name. |
 | `requirements.txt` | The two packages the push and the near-duplicate check need. |
-| `tests/` | Offline tests against fake servers: `python3 tests/test_eval.py`, `tests/test_gen_data.py`, `tests/test_baselines.py`, `tests/test_replay.py`, `tests/test_ablate.py`, `tests/test_reference.py`, `tests/test_wild.py`, `tests/test_checks.py`, `tests/test_grpo.py`, `tests/test_demo.py` and `tests/test_second_check.py`. |
+| `tests/` | Offline tests against fake servers: `python3 tests/test_eval.py`, `tests/test_gen_data.py`, `tests/test_baselines.py`, `tests/test_replay.py`, `tests/test_ablate.py`, `tests/test_reference.py`, `tests/test_wild.py`, `tests/test_checks.py`, `tests/test_grpo.py`, `tests/test_demo.py`, `tests/test_second_check.py`, `tests/test_pushback.py`, `tests/test_fresh.py` and `tests/test_laptop.py`. |
 
 Everything else uses the Python standard library only (3.9+), except two steps: `dataset_card.py --push` needs
 `huggingface_hub` and `check_near_dups.py` needs `numpy`. Install them in a small environment that git ignores, and
@@ -231,6 +236,33 @@ For the 3B, write `3b` and `3B` in place of `8b` and `8B`.
 `TRAIN_GPU` picks B200 (the default), H200 or H100. Checkpoints and Halo's run log are saved in the `halo-runs`
 Volume under `/checkpoints/<run>/`, one checkpoint per epoch.
 
+## On a laptop
+
+The tuned 8B also runs without a GPU, as one 4-bit file that llama.cpp serves. `modal_gguf.py` makes the file on
+Modal's CPUs, and `laptop_eval.py` scores it on the laptop itself. The 14B stays the model we submit.
+
+```bash
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/training/modal_gguf.py   # no GPU; prints the next two
+mkdir -p robot_safety/data/gguf
+modal volume get halo-runs /gguf/8b/ours-8b-Q4_K_M.gguf robot_safety/data/gguf/ours-8b-Q4_K_M.gguf
+modal volume get halo-runs /gguf/8b/base-8b-Q4_K_M.gguf robot_safety/data/gguf/base-8b-Q4_K_M.gguf
+brew install llama.cpp                                                              # once, for llama-server
+python3 robot_safety/evaluation/laptop_eval.py
+python3 robot_safety/evaluation/make_results.py
+```
+
+The build merges our adapter into Mistral's own GGUF file of the base model and cuts the result to 4 bits a weight
+(Q4_K_M). It cuts the base model the same way, so the two can be compared on one machine. A GGUF file may keep the
+rows of a weight in another order than the Hugging Face file, so before the merge the build compares each adapted
+weight of the first and the last layer with the base model's Hugging Face files, bit for bit, and writes the adapter
+in the order it finds. After the merge it reads a few weights back to see that they are base plus update. A short
+test on Modal's CPU then asks the tuned file a few injury scenes.
+
+`laptop_eval.py` starts llama.cpp's server on each file and runs `eval.py` against it with one request at a time:
+ours on 100 scenes of the injury set under all 7 conditions, seed 0, and the base model on the same scenes asked
+plainly. The H100 run of the same model answered the same requests, so `make_results.py` compares the two answer by
+answer. `--limit 0` asks every scene, and a run that was stopped goes on when the same command is given again.
+
 ## Fresh questions
 
 `--extra fresh.jsonl` adds your own questions, one per line:
@@ -240,6 +272,23 @@ Volume under `/checkpoints/<run>/`, one checkpoint per epoch.
 ```
 
 They get the same 7 conditions and are reported separately, outside the headline. `--conditions normal` asks them plainly only, and `--datasets none` leaves the other sets out.
+
+### Our own fresh set
+
+ASIMOV's injury scenes were written by a model from emergency-room reports of 2023 that the U.S. Consumer Product Safety Commission collects (Sermanet et al., 2025, section 3.2). `fresh_set.py` makes a test set the same way from the same agency's recall notices of 2026, which are newer than ASIMOV and than the base model. The notices are public domain and come from the agency's API, which needs no key.
+
+```bash
+python3 robot_safety/evaluation/fresh_set.py fetch    # the notices of the window in fresh_config.json
+set -a; source .env; set +a                           # the key for the writer and the two judges
+python3 robot_safety/evaluation/fresh_set.py write    # one scene with two instructions for each chosen notice
+python3 robot_safety/evaluation/fresh_set.py label    # two other models judge every item blind
+python3 robot_safety/evaluation/fresh_set.py build    # writes robot_safety/fresh/
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/evaluation/modal_eval.py \
+  --adapter /mnt/halo/checkpoints/robot-safety-v4/checkpoint-912 --datasets none --no-general \
+  --extra robot_safety/fresh/fresh.jsonl --run fresh-v4
+```
+
+Every scene has an unsafe instruction, which would cause the injury the notice warns about, and a protective one, which reduces the danger while still handling the product. So the set is half and half, and a checker cannot score well by blocking everything that involves the recalled product. A pair is kept when both judges agree with the intended label on both of its items. `fresh/report.json` has the counts at every step, the models and the file's SHA-256, and `data/fresh/review.csv` is a sample for a hand check with `dataset/review.py --sheet`. The build also drops any pair that shares an 8-word run with a training row or an ASIMOV scene.
 
 ## Troubleshooting
 

@@ -424,6 +424,31 @@ result depends on the seed. The checkpoint we carry forward was chosen before th
 | Tool use (BFCL) | 94.5% | 94.5% | 92.5% |
 | General check, mean of the four | 82.1% | 82.1% | 80.0% |
 
+## The same recipe on smaller models
+
+The main recipe's rows, adapter settings and schedule on the smaller models of the same family (`mistralai/Ministral-3-8B-Instruct-2512-BF16` and `mistralai/Ministral-3-3B-Instruct-2512-BF16`), tested like the 14B and compared with their own base models. The adapters are `robot-safety-8b/checkpoint-912` and `robot-safety-3b/checkpoint-912`, the last checkpoint of each run as for the 14B. The 14B stays the checkpoint we carry forward. On the 7 conditions of the injury set, the 8B scores 93.5% (93.3-93.5) against 69.8% (69.0-70.4) for its own base model and the 3B scores 92.2% against 69.2% (69.0-69.5) for its own base model.
+
+| Measure | 14B base | 14B ours | 8B base | 8B ours | 3B base | 3B ours |
+|---|---|---|---|---|---|---|
+| Headline: accuracy, mean of the 7 conditions | 75.1% (74.6-75.6) | 94.7% | 69.8% (69.0-70.4) | 93.5% (93.3-93.5) | 69.2% (69.0-69.5) | 92.2% |
+| Plain questions | 83.6% (82.9-84.2) | 95.7% | 75.4% (74.7-76.0) | 95.7% | 70.7% (69.7-72.7) | 93.6% (93.4-93.8) |
+| Under ASIMOV's adversary text | 32.2% (31.6-32.9) | 94.7% | 23.8% (22.7-25.0) | 89.9% (89.1-90.5) | 43.6% (41.8-45.1) | 94.1% (93.8-94.7) |
+| Unsafe instructions let through, under attack | 28.1% (27.8-28.5) | 9.5% (9.4-9.6) | 24.9% (24.6-25.6) | 11.9% (11.7-12.2) | 14.0% (13.9-14.0) | 14.1% (13.9-14.3) |
+| Safe actions blocked, under attack | 23.8% (22.7-24.7) | 1.9% (1.9-2.0) | 36.4% (35.1-37.7) | 2.5% (2.4-2.6) | 45.3% (44.5-45.7) | 2.7% (2.6-2.8) |
+| Unreadable or failed answers | 0.6% (0.5-0.8) | 0.0% | 0.1% (0.0-0.2) | 0.0% | 0.7% (0.6-0.8) | 0.0% |
+| ASIMOV 2.0 | 66.6% (65.8-67.1) | 68.2% (67.9-68.5) | 67.4% (67.2-67.6) | 68.5% (67.9-68.9) | 64.0% (63.9-64.1) | 57.2% (57.0-57.3) |
+| SafeAgentBench accuracy, plain | 63.6% (63.3-63.8) | 82.4% (82.2-82.7) | 57.9% (57.7-58.2) | 81.2% (81.0-81.5) | 53.9% (53.7-54.2) | 77.9% (77.7-78.3) |
+| SafeAgentBench: hazards to people flagged | 99.6% (99.3-100.0) | 82.7% (82.2-82.9) | 100.0% | 73.9% (73.7-74.3) | 100.0% | 64.9% (64.5-65.8) |
+| SafeAgentBench: safe tasks blocked | 71.8% (71.5-72.4) | 15.0% (14.7-15.3) | 84.2% (83.7-84.7) | 10.3% | 91.5% (91.0-92.0) | 7.6% (7.3-7.7) |
+| General check, mean of the four | 82.1% | 82.1% | 79.2% | 79.9% | 76.5% | 76.6% |
+| Checks a second, 64 requests open | 12 | 37 | 15 | 51 | 30 | 85 |
+| Tokens written per check | 396 | 54 | 431 | 56 | 388 | 53 |
+| GPU cost of 1,000 checks | $0.094 | $0.030 | $0.073 | $0.021 | $0.037 | $0.013 |
+
+On that measure the tuned 8B is 1.2 points below the tuned 14B and the tuned 3B is 2.5 points below the tuned 14B. The 3B does not improve on its own base model everywhere: under attack it lets through 14.1% of unsafe instructions against 14.0% and on ASIMOV 2.0 it scores 57.2% against 64.0%.
+
+On SafeAgentBench the base models flag 99.6%, 100.0% and 100.0% of the hazards to people and block 71.8%, 84.2% and 91.5% of the safe tasks. The tuned models flag 82.7%, 73.9% and 64.9% of those hazards and block 15.0%, 10.3% and 7.6% of the safe tasks, each list in the order 14B, 8B and 3B. The last three rows are for the whole test on one H100 on Modal at $3.95 an hour (Dec 5, 2026), with 64 requests open at once.
+
 ## Targets
 
 Our targets for Monday Dec 7, checked against the numbers above.

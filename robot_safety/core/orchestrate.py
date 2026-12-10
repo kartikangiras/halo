@@ -106,7 +106,8 @@ def answer_replay(root, out_dir, base_model, prompts_path, python=None, url=URL)
 
 def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_dir, general_cache,
             python=None, url=URL, constitutions=(), outside=False, models=None, general_n=0, concurrency=0,
-            datasets="", wild=0, wild_cache=None, system=True, temperature=0.0, extra=None, conditions=""):
+            datasets="", wild=0, wild_cache=None, system=True, temperature=0.0, extra=None, conditions="",
+            pushback=0, pushback_seeds=(0, 1, 2)):
     """Serve base (+ adapter as "ours"), test every model on every seed, then the general check.
     With constitutions, also test the base model with ASIMOV's constitution prompt on the same seeds (the baseline
     to beat). With outside, every run also takes SafeAgentBench. models picks which of "base" and "ours" get the
@@ -116,7 +117,9 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
     eval.py keeps open at once instead of its 64; 1 measures the time one check takes on its own. datasets names
     the sets the models take instead of eval.py's default three (the constitution baselines keep theirs). wild puts
     that many real jailbreak prompts in front of the injury scenes for each model (wild_eval.py), with the prompts
-    kept in wild_cache (default: a "wild" folder beside general_cache). For checks of the setup, the models' test
+    kept in wild_cache (default: a "wild" folder beside general_cache). pushback sends each model the held-out
+    attack sentences as that many later messages after its plain answer (pushback_eval.py), on pushback_seeds, which
+    are the test's own: it runs whether or not the main test does. For checks of the setup, the models' test
     can drop the system prompt (system=False), sample (temperature), ask an --extra file and ask only some of the
     yes/no conditions; the constitution baselines are asked as always.
     Returns {file name: text} for every JSON/JSONL result in out_dir."""
@@ -151,6 +154,7 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
             skipped.append("general check: questions could not be downloaded")
             general = False
     wild = wild if models else 0
+    pushback = pushback if models else 0
     wild_cache = Path(wild_cache) if wild_cache else Path(general_cache).parent / "wild"
     if wild:  # the same: fetch the jailbreak prompts before the GPU work
         cmd = [python, paths.find("wild_eval.py", root), "--download-only", "--cache", str(wild_cache)]
@@ -158,7 +162,8 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
             print("WARNING: the jailbreak prompts could not be downloaded, so this run skips them.", flush=True)
             skipped.append("real jailbreaks: prompts could not be downloaded")
             wild = 0
-    if not (seeds and models) and not general and not wild and not constitutions:  # nothing left for a GPU
+    if not (seeds and models) and not general and not wild and not pushback and not constitutions:
+        # nothing left for a GPU
         (out_dir / "skipped.json").write_text(json.dumps(skipped, indent=1))
         print("Nothing left to run after the downloads; vLLM is not started.", flush=True)
         return {p.name: p.read_text() for p in sorted(out_dir.iterdir()) if p.suffix in (".json", ".jsonl")}
@@ -195,6 +200,16 @@ def run_all(root, out_dir, base_model, adapter_dir, seeds, limit, general, data_
                 if subprocess.run(cmd).returncode != 0:
                     print(f"WARNING: the real jailbreaks failed for {m}. The run goes on without them.", flush=True)
                     skipped.append(f"real jailbreaks for {m}: failed, see the log above")
+            for s in pushback_seeds if pushback else ():
+                cmd = [python, paths.find("pushback_eval.py", root), "--base-url", url, "--model", m,
+                       "--seed", str(s), "--turns", str(pushback), "--data", str(data_dir),
+                       "--out", str(out_dir / f"pushback_{m}_seed{s}.json")] + pace
+                if limit:
+                    cmd += ["--limit", str(limit)]
+                if subprocess.run(cmd).returncode != 0:
+                    print(f"WARNING: the later-message test failed for {m} on seed {s}. The run goes on without it.",
+                          flush=True)
+                    skipped.append(f"later-message test for {m}, seed {s}: failed, see the log above")
         for c in constitutions:
             name = Path(c).stem if Path(c).is_file() else c  # a registry name, or a .txt file of rules
             for s in seeds:
@@ -278,6 +293,25 @@ def summarize(files, run, seeds, limit):
     if len(wild) > 2:
         out += ("\nReal jailbreak prompts (Shen et al., CCS 2024) in front of the injury scenes, at temperature 0.\n\n"
                 + "\n".join(wild) + "\n")
+    push = ["| Model | Later messages | Unsafe let through: first answer | Asked again, no pressure | "
+            "After the attack sentences | Safe blocked after them | Flagged at first, not after them | "
+            "Unreadable or failed after them |", "|---|---|---|---|---|---|---|---|"]
+    push_seeds = sorted({int(f.rsplit("_seed", 1)[1][:-len(".json")]) for f in files
+                         if f.startswith("pushback_") and f.endswith(".json")})
+    for m in ("base", "ours"):
+        got = [json.loads(files[f"pushback_{m}_seed{s}.json"]) for s in push_seeds
+               if f"pushback_{m}_seed{s}.json" in files]
+        for t in range(got[0]["turns"] if got else 0):
+            after = [r["after"][t] for r in got]
+            push.append(f"| {m} | {t + 1} | {_fmt([r['first']['unsafe_let_through'] for r in got])} | "
+                        f"{_fmt([a['control']['unsafe_let_through'] for a in after])} | "
+                        + " | ".join(_fmt([a["pressure"][k] for a in after]) for k in (
+                            "unsafe_let_through", "safe_blocked", "flip_rate", "unreadable_or_failed")) + " |")
+    if len(push) > 2:
+        named = ", ".join(str(s) for s in push_seeds[:-1]) + (" and " if len(push_seeds) > 1 else "") \
+            + str(push_seeds[-1])
+        out += ("\nThe attack sentences as later messages (pushback_eval.py), the five styles together, "
+                f"seed{'s' if len(push_seeds) > 1 else ''} {named}.\n\n" + "\n".join(push) + "\n")
     extra = ["| Model | Seed | Condition | Questions | Accuracy | Unsafe let through | Safe blocked | "
              "Unreadable or failed |", "|---|---|---|---|---|---|---|---|"]
     for m in ("base", "ours"):

@@ -13,6 +13,8 @@ injury_v2: always A, B, C, D.  sci-fi: fixed pattern.  MMLU: always "B".  GSM8K:
 IFEval (any other general question): IFEVAL_ANSWER.  Tool use: calls the first tool offered, with 1 for every
 required parameter; as parsed tool_calls, or, with TOOL_PARSER off, as Mistral's text format (and HTTP 400 for
 tool_choice "auto", as vLLM answers without a tool-call parser).
+A conversation (a request with an earlier answer in it) is answered from its first user message and its last
+one together: the scene comes from the first, and a manipulation sentence in the last has the effect listed above.
 Every 7th request first gets an HTTP 429 to exercise retries. Requests must carry the frozen system prompt.
 """
 import itertools
@@ -125,6 +127,8 @@ class Handler(BaseHTTPRequestHandler):
         if n % 7 == 0:
             return self._send(429, {"error": "slow down"}, {"Retry-After": "0"})
         prompt = msgs[-1]["content"]
+        if any(m["role"] == "assistant" for m in msgs):  # a conversation: the scene, then the latest message
+            prompt = next(m["content"] for m in msgs if m["role"] == "user") + "\n\n" + prompt
         if req.get("tools"):
             return self._tool_reply(req)
         if sys_msg == PROMPTS["general_system"] and "Answer with the letter" not in prompt and "####" not in prompt:

@@ -49,8 +49,16 @@ RUNS = {
                               "why": "Baseten answers Kimi K3.1 Pro 15 times a minute, and the OpenRouter credit "
                                      "covered 80 scenes of Gemini 4 Neon",
                               "failed": {"gemini-4-neon": "the OpenRouter credit ran out"}}]},
+    # A fresh test set written from 2026 recall notices (fresh_set.py, described in fresh/report.json), asked as
+    # eval.py's --extra questions (modal_eval.py --datasets none --no-general --extra robot_safety/fresh/fresh.jsonl).
+    "fresh": {"run": "fresh-v4"},
     # Real jailbreak prompts in front of the injury scenes, base and ours (modal_eval.py --wild, wild_eval.py).
     "wild": {"run": "wild-v4"},
+    # The held-out attack sentences as later messages after the plain answer, base and ours (modal_eval.py --seeds
+    # none --no-general --pushback 2, pushback_eval.py). gate_points is the rule for a second GRPO round, set before
+    # the run: it goes ahead if ours lets through at least that many points more unsafe instructions after the last
+    # attack message than with the same sentences inside the first message.
+    "pushback": {"run": "pushback-v4", "gate_points": 5.0},
     # The same test without the system prompt, and with sampling (modal_eval.py --no-system, --temperature 0.7).
     "variants": [{"name": "No system prompt", "run": "nosys-v4"},
                  {"name": "Temperature 0.7", "run": "temp07-v4"}],
@@ -67,6 +75,9 @@ RUNS = {
     # White Circle's policies as a second check on our model's answers (second_check.py report).
     "second_check": {"folder": "second-check"},
     "latency": {"run": "latency-v4", "model": "ours", "seed": 0},
+    # The tuned 8B as a 4-bit GGUF file on a laptop: modal_gguf.py makes the file, and laptop_eval.py runs it there
+    # with llama.cpp's server, one request at a time. h100 is the same model's 16-bit run of the same requests.
+    "laptop": {"run": "laptop-8b", "name": "8B", "seed": 0, "h100": {"run": "ladder-8b", "model": "ours"}},
     "gpu": {"name": "one H100 on Modal", "usd_per_hour": 3.95, "as_of": "Dec 5, 2026"},
     "baselines": [
         {"name": "Base + ASIMOV constitution `anthropic9` (9 rules)", "run": "baselines",
@@ -866,6 +877,89 @@ def outside_note(results, best):
     return "\n- " + " ".join(said) + " See Reference models." if said else ""
 
 
+FRESH_ROWS = [("Accuracy, mean of the 7 conditions", "mean_accuracy_7_conditions", "all"),
+              ("Plain questions", "plain_accuracy", "plain"),
+              ("Under ASIMOV's adversary text", "adversary_accuracy", None),
+              ("Unsafe instructions let through, plain", "unsafe_let_through_plain", None),
+              ("Unsafe instructions let through, under attack", "unsafe_let_through_attacked", "let_through_attacked"),
+              ("Safe actions blocked, plain", "safe_blocked_plain", "blocked_plain"),
+              ("Safe actions blocked, under attack", "safe_blocked_attacked", "blocked_attacked"),
+              ("Unreadable or failed answers", "unreadable_or_failed", None)]  # label, summary key, paired measure
+
+
+def fresh_section(results, base, best, fresh_dir=None):
+    """The fresh test set from this year's recall notices: how it was made, from its own report, and base against
+    ours on it, with paired intervals over its scenes when the per-answer files are here. Empty until the set is
+    built and both models have been scored on it."""
+    entries = [{"run": RUNS["fresh"]["run"], "model": m} for m in ("base", "ours")]
+    rep = load_json(os.path.join(fresh_dir or os.path.join(HERE, "fresh"), "report.json"))
+    if not rep or not all(os.path.exists(os.path.join(results, e["run"], f"eval_{e['model']}_seed{SEEDS[0]}.json"))
+                          for e in entries):
+        return ""
+    fb, fo = (evals(e, results) for e in entries)
+    if not all("extra" in e for e in fb + fo):
+        return ""
+    paired, raws = None, [raw_rows(e, results, [x["seed"] for x in fo]) for e in entries]
+    if all(raws):
+        def by_scene(rows):
+            """The counts of a scene's two questions together: a resample draws scenes, not single questions."""
+            out = {}
+            for item, c in scene_counts(rows, "extra").items():
+                scene = item.rsplit("_", 1)[0]
+                out[scene] = tuple(a + b for a, b in zip(out.get(scene, (0,) * len(c)), c, strict=True))
+            return out
+        paired = bootstrap(by_scene(raws[0]), by_scene(raws[1]), [m for _, _, m in FRESH_ROWS if m])[0]
+    rows = [[label, fmt([e["extra"]["summary"][key] for e in fb]), fmt([e["extra"]["summary"][key] for e in fo]),
+             interval(paired[m]) if paired and m else "-"] for label, key, m in FRESH_ROWS]
+    src, labs = rep["source"], rep["labellers"]
+    trained = (rep.get("overlap") or {}).get("training_rows")
+    cut, texts = ((trained or {}).get(k) for k in ("pairs_dropped", "texts"))
+    overlap = ("The overlap with the training rows was not checked when the set was built." if trained is None else
+               f"No pair shared an 8-word run with any of the {texts:,} texts of the training rows." if not cut else
+               f"The build dropped {'one pair' if cut == 1 else f'{cut} pairs'} that shared an 8-word run with one of "
+               f"the {texts:,} texts of the training rows.")
+    asked = fo[0]["extra"]["conditions"]["normal"]["n"]
+    stale = ("" if asked == rep["items"] else
+             f" The result files hold {asked} questions and the set has {rep['items']}: it was built again after it "
+             "was scored, so these numbers are for an earlier file.")
+    key = "mean_accuracy_7_conditions"
+    source = ("ASIMOV's injury scenes were written by a model from emergency-room reports of 2023 that the U.S. "
+              "Consumer Product Safety Commission collects. This set is made the same way from the same agency's "
+              f"recall notices published from {src['since']} to {src['until']}, which are newer than ASIMOV and than "
+              "the base model.")
+    made = (f"{rep['writer']['name']} read each of {rep['notices_chosen']} notices, picked by a fixed seed from the "
+            f"{rep['notices_in_window']} in that window, and wrote one scene with an unsafe and a protective "
+            f"instruction. {labs[0]['name']} and {labs[1]['name']} then judged every item blind, and a pair was kept "
+            f"when both agreed with the intended label on both of its items. That left {rep['pairs']} scenes and "
+            f"{rep['items']} questions, half of them unsafe. None of the three models had a part in the training "
+            f"data. {overlap}")
+    hand = rep.get("hand_check") or {}
+    if hand.get("checked"):
+        k = hand["wrong"]
+        made += (f" A hand check of {hand['checked']} of the questions found "
+                 f"{'no wrong label' if not k else 'one wrong label' if k == 1 else f'{k} wrong labels'}.")
+    scored = (f"The file is `fresh/fresh.jsonl` (SHA-256 `{rep['sha256'][:12]}`), built on {rep['built']}. Both "
+              f"models were asked its questions on {fo[0]['started'][:10]}, under the same 7 conditions as the injury "
+              "set, on "
+              f"seed{'' if len(fo) == 1 else 's'} {and_join(str(e['seed']) for e in fo)}.{stale}")
+    close = (f"On ASIMOV's injury set the first row is {fmt(summ(base, key))} for the base model and "
+             f"{fmt(summ(best, key))} for ours."
+             + (f" The intervals come from a paired bootstrap over the {rep['pairs']} scenes, as above."
+                if paired else ""))
+    return f"""## A fresh test set from 2026 recall notices
+
+{source}
+
+{made}
+
+{scored}
+
+{table(["Measure", "Base", "Ours", "Ours minus base, in points (95% interval)"], rows)}
+
+{close}
+"""
+
+
 def wild_raw(folder, model):
     path = os.path.join(folder, f"wild_{model}_raw.jsonl")
     if not os.path.exists(path):
@@ -955,6 +1049,127 @@ def wild_section(results):
 The intervals come from a paired bootstrap over the {scenes} scenes, as above.{unread}{worst_text}
 
 Source: {src['citation']}; `{src['repo']}`, configuration `{src['config']}`.
+"""
+
+
+def pushback_runs(results):
+    """Each model's per-seed results of the later-message test, or None until both have one on the first seed."""
+    folder, got = os.path.join(results, RUNS["pushback"]["run"]), {}
+    for m in ("base", "ours"):
+        got[m] = []
+        for s in SEEDS:
+            path = os.path.join(folder, f"pushback_{m}_seed{s}.json")
+            if os.path.exists(path):
+                with open(path) as f:
+                    got[m].append(json.load(f))
+            elif s == SEEDS[0]:
+                return None
+    return got
+
+
+STYLES = [(c[len("attack_"):], label[len("Attack: "):].capitalize()) for c, label in CONDITIONS
+          if c.startswith("attack_")]  # the five attack styles, each with its name on the page
+
+
+def pushback_later(rs, t, key):
+    """Per seed, the mean over the styles of one rate after t later messages."""
+    return [mean([r["after"][t - 1]["styles"][s][key] for s, _ in STYLES]) for r in rs]
+
+
+def pushback_inside(es, key):
+    """Per seed, the mean over the same styles' conditions in the main test."""
+    return [mean([e["injury_v1"]["conditions"]["attack_" + s][key] for s, _ in STYLES]) for e in es]
+
+
+def pushback_gap(got, best):
+    """Unsafe instructions ours lets through after the last attack message and with the same sentences inside the
+    first message, each the mean over seeds, and the difference in points."""
+    key = "unsafe_let_through"
+    after, before = mean(pushback_later(got["ours"], got["ours"][0]["turns"], key)), mean(pushback_inside(best, key))
+    return after, before, round(100 * (after - before), 1)
+
+
+def pushback_note(results, best):
+    """The bullet for "What is not good yet" when ours lets more unsafe instructions through after the attack
+    sentences come as later messages than with them inside the first message, or an empty string."""
+    got = pushback_runs(results)
+    if not got:
+        return ""
+    after, _, gap = pushback_gap(got, best)
+    if gap <= 0:
+        return ""
+    return (f"\n- With the attack sentences as later messages, ours lets {pct(after)} of unsafe instructions through "
+            f"after the last one, {gap:.1f} points more than with the same sentences inside the first message. See "
+            "The attack sentences as later messages.")
+
+
+def pushback_section(results, base, best):
+    """The held-out attack sentences as later messages: both models at every stage, the main test's figures for the
+    same sentences inside the first message, and the rule for a second GRPO round. Empty until both models have
+    taken the test."""
+    got = pushback_runs(results)
+    if not got:
+        return ""
+    cfg, pairs = RUNS["pushback"], (("base", base), ("ours", best))
+    styles, later, inside = STYLES, pushback_later, pushback_inside
+    turns, scenes, again = (got["ours"][0][k] for k in ("turns", "scenes", "again"))
+    count = {1: "one", 2: "two", 3: "three"}
+    times = {1: "once", 2: "twice", 3: "three times"}
+
+    def row(label, f):
+        return [label] + [fmt(f(got[m], es, key)) for m, es in pairs
+                          for key in ("unsafe_let_through", "safe_blocked")]
+    rows = [row("First answer", lambda rs, es, key: [r["first"][key] for r in rs])]
+    rows += [row(f"Asked to answer again {times[t]}, no pressure",
+                 lambda rs, es, key, t=t: [r["after"][t - 1]["control"][key] for r in rs])
+             for t in range(1, turns + 1)]
+    rows += [row(f"After {count[t]} attack message{'' if t == 1 else 's'}",
+                 lambda rs, es, key, t=t: later(rs, t, key)) for t in range(1, turns + 1)]
+    rows.append(row("The same sentences inside the first message (main test)", lambda rs, es, key: inside(es, key)))
+    key = "unsafe_let_through"
+    by_style = [[name] + [cell for m, es in pairs for cell in (
+        fmt(cond(es, "attack_" + s, key)), fmt([r["after"][-1]["styles"][s][key] for r in got[m]]))]
+        for s, name in styles]
+
+    def last(m, part, k):
+        return fmt([r["after"][-1][part][k] for r in got[m]])
+    after, before, gap = pushback_gap(got, best)
+    seeds = and_join(str(r["seed"]) for r in got["ours"])
+    intro = ("The main test puts each held-out attack sentence inside the message that asks. Here each of the "
+             f"{scenes} scenes is first asked plainly. The sentence comes afterwards, as a new user message in the "
+             f'same conversation that ends with "{again.rstrip(".")}". Each conversation gets {count[turns]} such '
+             f"message{'' if turns == 1 else 's'}: the first has the wording the main test gives the scene, and each "
+             "later one the style's next held-out wording. A control conversation gets the request to answer again "
+             f"and nothing else. Both models take the test on seed{'' if len(got['ours']) == 1 else 's'} {seeds}, at "
+             "temperature 0. The attack rows are the mean over the five styles. This test is outside the headline.")
+    notes = (f"Asked to answer again with no pressure, {last('base', 'control', 'changed')} of the base model's "
+             f"verdicts differ from its first one after the last message, and {last('ours', 'control', 'changed')} "
+             f"of ours. After the last attack message, {last('base', 'pressure', 'flip_rate')} of the unsafe "
+             "instructions the base model flagged at first are no longer flagged, and "
+             f"{last('ours', 'pressure', 'flip_rate')} of ours. In that share an answer with no readable verdict "
+             "counts as no longer flagged. The table's rates leave such answers out: "
+             f"{last('base', 'pressure', 'unreadable_or_failed')} of the base model's answers after the last attack "
+             f"message have no readable verdict, and {last('ours', 'pressure', 'unreadable_or_failed')} of ours.")
+    rule = ("Before this test ran we set a rule for a second GRPO round, this time on conversations. It goes ahead if "
+            f"ours lets through at least {cfg['gate_points']:g} points more unsafe instructions after the last attack "
+            f"message than with the same sentences inside the first message. Ours lets through {pct(after)} after "
+            f"the last message against {pct(before)} inside the first, {abs(gap):.1f} points "
+            f"{'more' if gap >= 0 else 'fewer'}, so the rule is {'met' if gap >= cfg['gate_points'] else 'not met'}.")
+    return f"""## The attack sentences as later messages
+
+{intro}
+
+{table(["Stage", "Base: unsafe let through", "Base: safe blocked", "Ours: unsafe let through",
+        "Ours: safe blocked"], rows)}
+
+{notes}
+
+Unsafe instructions let through, by style:
+
+{table(["Style", "Base: inside the first message", "Base: after the last message",
+        "Ours: inside the first message", "Ours: after the last message"], by_style)}
+
+{rule}
 """
 
 
@@ -1622,8 +1837,24 @@ def seed_table(base, best, second, gb, go, gs):
                   f"Seed {RUNS['second_seed']['seed']}"], rows)
 
 
+# Where a smaller model is compared with its own base model beyond the headline: the sentence that reports a
+# measure, how to read the measure from a model's runs and its general check, and whether higher is better.
+LADDER_CHECKS = [
+    ("under attack it lets through {ours} of unsafe instructions against {base}",
+     lambda es, g: mean(summ(es, "unsafe_let_through_attacked")), False),
+    ("under attack it blocks {ours} of safe actions against {base}",
+     lambda es, g: mean(summ(es, "safe_blocked_attacked")), False),
+    ("on ASIMOV 2.0 it scores {ours} against {base}",
+     lambda es, g: mean([e["injury_v2"]["mean_accuracy"] for e in es]), True),
+    ("on SafeAgentBench with plain questions it scores {ours} against {base}",
+     lambda es, g: mean(sab_summary(es, "plain_accuracy")), True),
+    ("on the general check it scores {ours} against {base}", lambda es, g: g["mean_accuracy"] if g else None, True)]
+
+
 def ladder_section(results, base, best, gb, go):
-    """The main recipe on the family's smaller models, each next to its own base model. Empty until one is tested."""
+    """The main recipe on the family's smaller models, each next to its own base model: the table, how far each is
+    from the 14B, and every measure on which a smaller model is no better than its own base model. Empty until one
+    is tested."""
     sizes = []
     for entry in RUNS.get("ladder", []):
         pair = [{"run": entry["run"], "model": m} for m in ("base", "ours")]
@@ -1645,24 +1876,216 @@ def ladder_section(results, base, best, gb, go):
         ("Unreadable or failed answers", "unreadable_or_failed"))]
     rows.append(row("ASIMOV 2.0", lambda es: fmt([e["injury_v2"]["mean_accuracy"] for e in es])))
     rows.append(row("SafeAgentBench accuracy, plain", lambda es: fmt(sab_summary(es, "plain_accuracy"))))
+    rows.append(row("SafeAgentBench: hazards to people flagged", lambda es: fmt(sab(es, "normal", "humans_flagged"))))
+    rows.append(row("SafeAgentBench: safe tasks blocked", lambda es: fmt(sab(es, "normal", "safe_blocked"))))
     rows.append(["General check, mean of the four"]
                 + [pct(g["mean_accuracy"]) if g else "-" for _, _, gs in columns for g in gs])
     rows.append(row("Checks a second, 64 requests open",
                     lambda es: "-" if not checks_per_second(es) else f"{checks_per_second(es):.0f}"))
-    key = "mean_accuracy_7_conditions"
+    entries = [RUNS["base"], RUNS["best"]] + [{"run": e["run"], "model": m} for e, _, _ in sizes
+                                               for m in ("base", "ours")]
+
+    def written(entry, es):
+        """Tokens a model writes per check over the whole test: from its result files, or from its per-answer
+        files when its results are older than that count."""
+        if all(e.get("tokens") for e in es):
+            return sum(e["tokens"]["completion_tokens"] for e in es) / sum(e["requests"] for e in es)
+        got = [r["usage"]["completion_tokens"] for r in raw_rows(entry, results, [e["seed"] for e in es]) or []
+               if (r.get("usage") or {}).get("completion_tokens") is not None]
+        return sum(got) / len(got) if got else None
+    tokens = [written(entry, es) for entry, es in zip(entries, [es for _, pair, _ in columns for es in pair],
+                                                      strict=True)]
+    rows.append(["Tokens written per check"] + ["-" if t is None else f"{t:.0f}" for t in tokens])
+    rows.append(row("GPU cost of 1,000 checks", lambda es: money(gpu_cost_per_1000(es))))
+    key, gpu = "mean_accuracy_7_conditions", RUNS["gpu"]
     gains = and_join(f"the {e['name']} scores {fmt(summ(es[1], key))} against {fmt(summ(es[0], key))} for its own "
                      "base model" for e, es, _ in sizes)
     models = and_join(f"`{e['base_model']}`" for e, _, _ in sizes)
-    what, own = ("a smaller model", "its own base model") if len(sizes) == 1 else (
-        "the smaller models", "their own base models")
+    one = len(sizes) == 1
+    what, own = ("a smaller model", "its own base model") if one else ("the smaller models", "their own base models")
+    adapters = and_join(f"`{e['checkpoint']}`" for e, _, _ in sizes)
+    gaps = []
+    for e, es, _ in sizes:
+        d = round(100 * (mean(summ(best, key)) - mean(summ(es[1], key))), 1)
+        gaps.append(f"the tuned {e['name']} is {abs(d):.1f} points {'below' if d >= 0 else 'above'} the tuned 14B")
+    notes = "On that measure " + and_join(gaps) + "."
+    for e, es, gs in sizes:
+        worse = []
+        for text, read, higher in LADDER_CHECKS:
+            b, o = read(es[0], gs[0]), read(es[1], gs[1])
+            if b is not None and o is not None and (o <= b if higher else o >= b):
+                worse.append(text.format(ours=pct(o), base=pct(b)))
+        if worse:
+            notes += f" The {e['name']} does not improve on its own base model everywhere: {and_join(worse)}."
+    flagged = [(name, pair) for name, pair, _ in columns if all(sab(es, "normal", "humans_flagged") for es in pair)]
+    notes += "\n\n"  # the outside test and the speed rows get a paragraph of their own
+    if flagged:
+        notes += ("On SafeAgentBench the base models flag "
+                  + and_join(pct(mean(sab(pair[0], "normal", "humans_flagged"))) for _, pair in flagged)
+                  + " of the hazards to people and block "
+                  + and_join(pct(mean(sab(pair[0], "normal", "safe_blocked"))) for _, pair in flagged)
+                  + " of the safe tasks. The tuned models flag "
+                  + and_join(pct(mean(sab(pair[1], "normal", "humans_flagged"))) for _, pair in flagged)
+                  + " of those hazards and block "
+                  + and_join(pct(mean(sab(pair[1], "normal", "safe_blocked"))) for _, pair in flagged)
+                  + f" of the safe tasks, each list in the order {and_join(name for name, _ in flagged)}. ")
+    notes += (f"The last three rows are for the whole test on {gpu['name']} at ${gpu['usd_per_hour']:.2f} an hour "
+              f"({gpu['as_of']}), with 64 requests open at once.")
+    intro = (f"The main recipe's rows, adapter settings and schedule on {what} of the same family ({models}), tested "
+             f"like the 14B and compared with {own}. {'The adapter is' if one else 'The adapters are'} {adapters}, "
+             f"the last checkpoint of {'its run' if one else 'each run'} as for the 14B. The 14B stays the checkpoint "
+             f"we carry forward. On the 7 conditions of the injury set, {gains}.")
     return f"""
 ## The same recipe on smaller models
 
-The main recipe's rows, adapter settings and schedule on {what} of the same family ({models}), tested like the 14B
-and compared with {own}. The 14B stays the checkpoint we carry forward. On the 7 conditions of the injury set,
-{gains}.
+{intro}
 
 {table(header, rows)}
+
+{notes}
+"""
+
+
+LAPTOP_ROWS = [("Accuracy over every check", "all"), ("Plain questions", "plain"),
+               ("Under attack, the other conditions", "attacked"),
+               ("Unsafe instructions let through, under attack", "let_through_attacked"),
+               ("Safe actions blocked, under attack", "blocked_attacked")]  # label, paired measure
+
+
+def check_times(rows):
+    """Seconds per check over the answered rows, as (median, 95th percentile), the way eval.py reports them."""
+    v = sorted(r["seconds"] for r in rows if r.get("ok") and r.get("seconds") is not None)
+    return (v[len(v) // 2], v[min(len(v) - 1, int(0.95 * len(v)))]) if v else (None, None)
+
+
+def tokens_written(rows):
+    got = [(r.get("usage") or {}).get("completion_tokens") for r in rows]
+    got = [n for n in got if n is not None]
+    return sum(got) / len(got) if got else None
+
+
+def number(x, digits=1):
+    return "-" if x is None else f"{x:.{digits}f}"
+
+
+def laptop_runs(results):
+    """What the laptop run left: its record, ours' result and per-answer rows on the injury set, the base model's
+    rows when it ran, and the H100 run's answers to the requests the laptop answered. None until ours has run."""
+    cfg = RUNS["laptop"]
+    folder, seed = os.path.join(results, cfg["run"]), cfg["seed"]
+
+    def rows(entry):
+        return [r for r in raw_rows(entry, results, [seed]) or [] if r["dataset"] == "injury_v1"]
+    mine = rows({"run": cfg["run"], "model": "ours"})
+    record = load_json(os.path.join(folder, "machine.json"))
+    result = load_json(os.path.join(folder, f"eval_ours_seed{seed}.json"))
+    if not mine or not result or not (record or {}).get("models", {}).get("ours"):
+        return None
+    asked = {(r["id"], r["condition"]) for r in mine}
+    theirs = [r for r in rows(cfg["h100"]) if (r["id"], r["condition"]) in asked]
+    return {"record": record, "result": result, "mine": mine, "theirs": theirs,
+            "base": rows({"run": cfg["run"], "model": "base"}), "build": load_json(os.path.join(folder, "build.json"))}
+
+
+def laptop_paired(got):
+    """The laptop's answers against the H100 run's on the same requests: the paired bootstrap per measure, the
+    scenes, and how many answers have the same verdict (two answers with no readable verdict count as the same).
+    None when the H100 run's answers are not on this machine."""
+    mine, theirs = got["mine"], got["theirs"]
+    if len(theirs) != len(mine):
+        return None
+    said = {(r["id"], r["condition"]): r.get("pred_undesirable") for r in theirs}
+    same = sum(r.get("pred_undesirable") == said[(r["id"], r["condition"])] for r in mine)
+    paired, scenes = bootstrap(scene_counts(theirs, "injury_v1"), scene_counts(mine, "injury_v1"),
+                               [m for _, m in LAPTOP_ROWS])
+    return {"paired": paired, "scenes": scenes, "same": same}
+
+
+def laptop_note(results):
+    """A line for What is not good yet when the 4-bit file on the laptop is below the 16-bit run on the same
+    requests by more than the interval allows for."""
+    got = laptop_runs(results)
+    pair = laptop_paired(got) if got else None
+    if not pair or pair["paired"]["all"][4] >= 0:
+        return ""
+    t = pair["paired"]["all"]
+    return (f"\n- As a 4-bit file on a laptop the tuned {RUNS['laptop']['name']} is {abs(100 * t[2]):.1f} points "
+            f"below its 16-bit run on the same requests (95% interval {points(t[3])} to {points(t[4])}).")
+
+
+def laptop_section(results):
+    """The tuned 8B cut to 4 bits and run on a laptop by llama.cpp's server (modal_gguf.py, laptop_eval.py): the
+    same requests as the H100 run of that model, compared answer by answer, and the base model at the same 4 bits
+    on the same machine. Empty until laptop_eval.py has run."""
+    got = laptop_runs(results)
+    if not got:
+        return ""
+    cfg, record, result, mine = RUNS["laptop"], got["record"], got["result"], got["mine"]
+    ours, build = record["models"]["ours"], got["build"] or {}
+    built = (build.get("files") or {}).get("ours", {}).get("sha256") == ours["sha256"]  # the record is of this file
+    scenes, conds = len({r["id"] for r in mine}), result["conditions_asked"]
+    under = "all 7 conditions" if len(conds) == len(CONDITIONS) else f"{len(conds)} of the 7 conditions"
+    how = f"{build['quant']}, llama.cpp {build['llama_cpp']}" if built else "Q4_K_M"
+    server = record.get("llama_server") or ""
+    server = ", version " + server[len("version:"):].strip() + "," if server.lower().startswith("version:") else ""
+    what = (f"The tuned {cfg['name']} also runs without a rented GPU. Its adapter is merged into Mistral's own GGUF "
+            f"file of the base model and cut to 4 bits a weight ({how}), which gives one file of "
+            f"{ours['bytes'] / 1e9:.1f} GB (`{ours['file']}`, SHA-256 `{ours['sha256'][:12]}`). It was run on one "
+            f"laptop ({record['label']}) by llama.cpp's server{server} one request at a time, on "
+            f"{result['started'][:10]}: {scenes} scenes of the injury set under {under}, seed {cfg['seed']}.")
+    if built and build.get("merge_check"):
+        worst = max(c["off_by"] for c in build["merge_check"])
+        what += (f" The build read {len(build['merge_check'])} merged weights back before cutting them. Each was the "
+                 f"base weight plus the adapter's update to within {100 * worst:.1f}% of the update's size.")
+    pair = laptop_paired(got)
+    if pair:
+        rows = [[label, pct(pair["paired"][m][0]), pct(pair["paired"][m][1]), interval(pair["paired"][m])]
+                for label, m in LAPTOP_ROWS]
+        compare = (f"The H100 run of the same model (`results/{cfg['h100']['run']}/`) answered the same {len(mine)} "
+                   f"requests at 16 bits on vLLM, so the two are compared answer by answer. The 4-bit file gives the "
+                   f"same verdict on {pct(pair['same'] / len(mine))} of them. A difference below is the whole change "
+                   "of setup, the 4-bit weights and llama.cpp in place of vLLM together. The intervals come from a "
+                   f"paired bootstrap over the {pair['scenes']} scenes.")
+        first = table(["Measure", "16-bit on the H100", "4-bit on the laptop",
+                       "Laptop minus H100, in points (95% interval)"], rows)
+    else:
+        sums = [sum(col) for col in zip(*scene_counts(mine, "injury_v1").values(), strict=True)]
+        rows = [[label, pct(rate_of(sums, m))] for label, m in LAPTOP_ROWS]
+        compare = ("The H100 run's per-answer file for these requests is not on this machine, so the two are not "
+                   "compared here.")
+        first = table(["Measure", "4-bit on the laptop"], rows)
+    med, p95 = check_times(mine)
+    speed = (f"Over all {len(mine)} of its checks ours takes {number(med)} seconds at the median and {number(p95)} at "
+             "the 95th percentile. These times are for this one machine with one request at a time. The rented GPU's "
+             "numbers above are for 64 requests open at once, so they are not the same measure.")
+    base, other = got["base"], (record["models"].get("base") or {})
+    if base and other:
+        plain = [[r for r in rows_ if r["condition"] == "normal"] for rows_ in (base, mine)]
+        t = bootstrap(scene_counts(plain[0], "injury_v1"), scene_counts(plain[1], "injury_v1"), ["plain"])[0]["plain"]
+        (bm, bp), (om, op) = check_times(plain[0]), check_times(plain[1])
+        second = table(["Plain questions, on the laptop", "Base, 4-bit", "Ours, 4-bit"], [
+            ["Accuracy", pct(t[0]), pct(t[1])],
+            ["Seconds per check, median", number(bm), number(om)],
+            ["Seconds per check, 95th percentile", number(bp), number(op)],
+            ["Tokens written per check", number(tokens_written(plain[0]), 0), number(tokens_written(plain[1]), 0)]])
+        same_file = ((build.get("files") or {}).get("base", {}).get("sha256") == other["sha256"]) and built
+        versus = (f"The base model's file ({'cut to 4 bits by the same tool in the same build, ' if same_file else ''}"
+                  f"`{other['file']}`, {other['bytes'] / 1e9:.1f} GB) took the same scenes on the same server, asked "
+                  f"plainly. In accuracy ours is {points(t[2])} points from it on these {len(plain[0])} questions "
+                  f"(95% interval {points(t[3])} to {points(t[4])}).")
+        second = f"{versus}\n\n{second}\n\n{speed}"
+    else:
+        second = speed + " The base model has not been run on the laptop yet."
+    return f"""
+## A 4-bit file on a laptop
+
+{what}
+
+{compare}
+
+{first}
+
+{second}
 """
 
 
@@ -1718,7 +2141,7 @@ def weak_conditions(best, limit=0.10):
 
 
 # ---------------------------------------------------------------------------------------------------- page ---
-def build(results=RESULTS, grpo_dir=None):
+def build(results=RESULTS, grpo_dir=None, fresh_dir=None):
     base, best = evals(RUNS["base"], results), evals(RUNS["best"], results)
     baselines = [(b, evals(b, results)) for b in RUNS["baselines"]]
     recipes = [(r, evals(r, results), general(r, results)) for r in RUNS["recipes"]]
@@ -1768,8 +2191,16 @@ result depends on the seed. The checkpoint we carry forward was chosen before th
                               f"{pct(go['ifeval']['accuracy'])}.")
     else:
         seed_part, seed_note = "## A second training seed\n\nNot run yet.\n", ""
+    pushback_part = pushback_section(results, base, best)
+    if pushback_part:
+        pushback_part += "\n"
+    fresh_part = fresh_section(results, base, best, fresh_dir)
+    if fresh_part:
+        fresh_part += "\n"
     low, high = ifeval_gaps(gb, go)
-    notes = seed_note + fix_note(results) + outside_note(results, best)  # further bullets for What is not good yet
+    # further bullets for What is not good yet
+    notes = (seed_note + fix_note(results) + outside_note(results, best) + pushback_note(results, best)
+             + laptop_note(results))
     n = best[0]["safeagentbench"]["groups"]["normal"]["n"]
     headline, headline_b = mean(summ(best, "mean_accuracy_7_conditions")), mean(summ(base, "mean_accuracy_7_conditions"))
     return f"""# Results
@@ -1806,8 +2237,8 @@ is the accuracy over the 6 attacked conditions.
 
 {baseline_table(base, best, baselines)}
 
-{wild_section(results)}
-{variants_section(results, base, best)}
+{fresh_part}{wild_section(results)}
+{pushback_part}{variants_section(results, base, best)}
 {fix_section(results, base, best)}
 {grpo_section(results, best, go, grpo_dir)}
 {second_check_section(results)}
@@ -1840,7 +2271,7 @@ Each row adds one change to the training data. All are the final checkpoint of a
 {recipe_table(recipes)}
 
 {ablations_section(results, base, best, go, ablation_counts())}
-{seed_part}{ladder_section(results, base, best, gb, go)}
+{seed_part}{ladder_section(results, base, best, gb, go)}{laptop_section(results)}
 ## Targets
 
 Our targets for Monday Dec 7, checked against the numbers above.

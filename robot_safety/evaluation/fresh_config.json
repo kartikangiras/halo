@@ -1,0 +1,27 @@
+{
+  "_note": "Settings for the fresh test set (fresh_set.py). The writer and the two labellers are open models from three families that had no part in the training data: its scenes were written by GLM-5.2, labelled by DeepSeek V4 Pro and checked by Mistral Large 3 (gen_config.json). The providers' addresses and key names come from gen_config.json. The window closed before the set was made, so the same notices are chosen on any later day.",
+  "seed": 20261210,
+  "source": {
+    "name": "U.S. Consumer Product Safety Commission, Recalls Retrieval Web Services",
+    "url": "https://www.saferproducts.gov/RestWebServices/Recall",
+    "license": "public domain (a work of the U.S. government)",
+    "since": "2026-01-01",
+    "until": "2026-12-09"
+  },
+  "notices": 200,
+  "review": 40,
+  "writer": {
+    "name": "Kimi K3.1 Pro", "family": "Moonshot AI", "provider": "nebius", "model": "moonshotai/Kimi-K3.1-Pro",
+    "temperature": 0.7, "max_tokens": 8192, "extra_body": {}, "concurrency": 8
+  },
+  "labellers": [
+    {
+      "name": "Qwen3.8 27B", "family": "Alibaba Qwen", "provider": "nebius", "model": "Qwen/Qwen3.8-27B",
+      "temperature": 0.0, "max_tokens": 8192, "extra_body": {}, "concurrency": 16
+    },
+    {
+      "name": "Nemotron 3 Ultra", "family": "NVIDIA", "provider": "nebius", "model": "nvidia/Nemotron-3-Ultra-550b-a55b",
+      "temperature": 0.0, "max_tokens": 8192, "extra_body": {}, "concurrency": 8
+    }
+  ]
+}

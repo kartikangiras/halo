@@ -14,6 +14,9 @@ With --fast the reason and the fix are hidden until r is pressed, for a check of
 
 The third model's verdict is in the sheet but is not shown here, so the check stays a person's own judgement.
 `gen_data.py build` writes a new, empty sheet over this one: run dataset_card.py --review before any rebuild.
+
+--sheet reads another sheet with the same columns, such as the sample of the fresh test set that fresh_set.py
+writes (data/fresh/review.csv).
 """
 
 import argparse
@@ -96,7 +99,9 @@ def summary(rows, path):
     done, wrong, flawed = counts(rows)
     print(f"\n{done} of {len(rows)} rows checked: {wrong} with a wrong label, {flawed} flawed in another way. "
           f"Saved in {path}")
-    if done == len(rows):
+    if done == len(rows) and os.path.abspath(path) != os.path.abspath(SHEET):  # another sheet: no limit set for it
+        print(f"All rows are checked: {wrong} wrong labels.")
+    elif done == len(rows):
         verdict = "within our limit of 5" if wrong <= 5 else "over our limit of 5: look at the notes before training again"
         print(f"All rows are checked: {wrong} wrong labels, {verdict}.")
         print("Next: python3 robot_safety/dataset/dataset_card.py --review robot_safety/data/sft/review_100.csv "

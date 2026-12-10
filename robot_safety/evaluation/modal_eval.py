@@ -22,6 +22,9 @@ From the repo root, with your Modal token set up:
                                     # one request at a time on the injury set: how long a single check takes
     modal run robot_safety/evaluation/modal_eval.py --adapter <...> --seeds none --no-general --wild 20
                                     # 20 real jailbreak prompts in front of every injury scene, base and ours
+    modal run robot_safety/evaluation/modal_eval.py --adapter <...> --seeds none --no-general --pushback 2
+                                    # the held-out attack sentences as 2 later messages after the plain answer,
+                                    # base and ours, on --pushback-seeds (0,1,2)
     modal run robot_safety/evaluation/modal_eval.py --adapter <...> --datasets injury_v1 --no-general --no-system
                                     # the injury set without the system prompt (--temperature 0.7: sampling)
     modal run robot_safety/evaluation/modal_eval.py --adapter <...> --seeds 0 --datasets none --extra FILE \
@@ -49,8 +52,9 @@ GPU = os.environ.get("EVAL_GPU", "H100")
 ROOT = "/root/robot_safety"  # in the container, where the files below sit side by side
 FILES = ["core/common.py", "evaluation/eval.py", "evaluation/general_check.py", "evaluation/export_asimov.py",
          "core/orchestrate.py", "evaluation/constitution.py", "evaluation/safeagentbench.py", "evaluation/ifeval.py",
-         "evaluation/bfcl.py", "evaluation/wild_eval.py", "dataset/check_overlap.py", "paths.py",
-         "prompts.json", "attacks_eval.json", "FROZEN.sha256", "core/serve_vllm.sh"]
+         "evaluation/bfcl.py", "evaluation/wild_eval.py", "evaluation/pushback_eval.py",
+         "dataset/check_overlap.py", "paths.py", "prompts.json", "attacks_eval.json", "FROZEN.sha256",
+         "core/serve_vllm.sh"]
 
 app = modal.App("robot-safety-eval")
 # Halo's vLLM image runs Ubuntu's system Python and, unlike Halo's training image, has no Modal packages.
@@ -71,8 +75,9 @@ volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
               secrets=[modal.Secret.from_name("huggingface-secret")], timeout=4 * 3600)
 def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, general: bool,
              constitutions: list, outside: bool, vllm_args: str = "", models: list = None,
-             general_n: int = 0, concurrency: int = 0, datasets: str = "", wild: int = 0, system: bool = True,
-             temperature: float = 0.0, extra_text: str = "", conditions: str = "", max_lora_rank: int = 0) -> dict:
+             general_n: int = 0, concurrency: int = 0, datasets: str = "", wild: int = 0, pushback: int = 0,
+             pushback_seeds: list = None, system: bool = True, temperature: float = 0.0, extra_text: str = "",
+             conditions: str = "", max_lora_rank: int = 0) -> dict:
     sys.path.insert(0, ROOT)
     import orchestrate
 
@@ -97,7 +102,8 @@ def evaluate(run: str, base_model: str, adapter: str, seeds: list, limit: int, g
                                    constitutions=constitutions, outside=outside, models=models,
                                    general_n=general_n, concurrency=concurrency, datasets=datasets, wild=wild,
                                    wild_cache="/mnt/halo/wild", system=system, temperature=temperature, extra=extra,
-                                   conditions=conditions)
+                                   conditions=conditions, pushback=pushback,
+                                   pushback_seeds=pushback_seeds or [0, 1, 2])
     finally:
         volume.commit()
 
@@ -107,7 +113,7 @@ def main(adapter: str = "", run: str = "", seeds: str = "0,1,2", limit: int = 0,
          base_model: str = BASE_MODEL, general: bool = True, constitutions: str = "", safeagentbench: bool = False,
          vllm_args: str = "", models: str = "", general_n: int = 0, concurrency: int = 0, datasets: str = "",
          wild: int = 0, system: bool = True, temperature: float = 0.0, extra: str = "", conditions: str = "",
-         max_lora_rank: int = 0):
+         max_lora_rank: int = 0, pushback: int = 0, pushback_seeds: str = "0,1,2"):
     sys.path.insert(0, str(TOP))
     __import__("paths")  # puts every folder of this project on sys.path
     import orchestrate
@@ -126,13 +132,15 @@ def main(adapter: str = "", run: str = "", seeds: str = "0,1,2", limit: int = 0,
         run += f"-general{general_n}" if general_n else ""
         run += f"-c{concurrency}" if concurrency else ""
         run += f"-wild{wild}" if wild else ""
+        run += f"-pushback{pushback}" if pushback else ""
         run += "-nosystem" if not system else ""
         run += f"-t{temperature:g}" if temperature else ""
         run += "-extra" if extra else ""
     extra_text = Path(extra).read_text() if extra else ""  # a local file; the container gets its text
+    push_seeds = [int(s) for s in pushback_seeds.split(",") if s.strip()]  # the later-message test's own seeds
     files = evaluate.remote(run, base_model, adapter, seed_list, limit, general, con_list, safeagentbench,
-                            vllm_args, model_list, general_n, concurrency, datasets, wild, system, temperature,
-                            extra_text, conditions, max_lora_rank)
+                            vllm_args, model_list, general_n, concurrency, datasets, wild, pushback, push_seeds,
+                            system, temperature, extra_text, conditions, max_lora_rank)
     local = TOP / "results" / run
     local.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():

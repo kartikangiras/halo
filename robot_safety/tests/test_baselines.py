@@ -1077,31 +1077,78 @@ def test_ladder_page(tmp):
     title = "## The same recipe on smaller models"
     before = MR.build(results)
     check("ladder: the page has no such section before a smaller model is tested", title not in before)
-    for entry, base_acc, ours_acc in zip(MR.RUNS["ladder"], (0.60, 0.50), (0.90, 0.85), strict=True):
-        put({"run": entry["run"], "model": "base"}, [_fake_eval(base_acc, 0.40, 0.30, 0.9)] * 3, _fake_general(0.7))
-        put({"run": entry["run"], "model": "ours"}, [_fake_eval(ours_acc, 0.10, 0.03, 0.8)] * 3, _fake_general(0.6))
+    # The 8B gains on every measure. The 3B gains on the headline, but lets through as much as its base model under
+    # attack and falls on ASIMOV 2.0 and on the general check.
+    lower = dict(_fake_eval(0.85, 0.10, 0.03, 0.8), injury_v2={"mean_accuracy": 0.25})
+    fakes = ((_fake_eval(0.60, 0.40, 0.30, 0.9), _fake_eval(0.90, 0.10, 0.03, 0.8), _fake_general(0.9)),
+             (_fake_eval(0.50, 0.10, 0.30, 0.9), lower, _fake_general(0.6)))
+    for entry, (theirs, ours, ours_general) in zip(MR.RUNS["ladder"], fakes, strict=True):
+        put({"run": entry["run"], "model": "base"}, [theirs] * 3, _fake_general(0.7))
+        put({"run": entry["run"], "model": "ours"}, [ours] * 3, ours_general)
         if entry is MR.RUNS["ladder"][0]:
             one = MR.build(results)
     base, best = MR.evals(MR.RUNS["base"], results), MR.evals(MR.RUNS["best"], results)
     gb, go = MR.general(MR.RUNS["base"], results), MR.general(MR.RUNS["best"], results)
     section = MR.ladder_section(results, base, best, gb, go)
     page = MR.build(results)
+    gpu = "on one H100 on Modal at $3.95 an hour (Dec 5, 2026), with 64 requests open at once."
     check("ladder: with one size tested, that size is shown next to its own base model and the 14B",
           "| Measure | 14B base | 14B ours | 8B base | 8B ours |\n" in one
           and "| Headline: accuracy, mean of the 7 conditions | 75.0% | 95.0% (94.0-96.0) | 60.0% | 90.0% |" in one
           and "on a smaller model of the same family (`mistralai/Ministral-3-8B-Instruct-2512-BF16`), tested like "
-              "the 14B\nand compared with its own base model." in one
+              "the 14B and compared with its own base model. The adapter is `robot-safety-8b/checkpoint-912`, the "
+              "last checkpoint of its run as for the 14B." in one
           and "the 8B scores 90.0% against 60.0% for its own base model." in one, one[one.find(title):][:900])
+    check("ladder: a size that gains on every measure gets no list of exceptions",
+          "On that measure the tuned 8B is 5.0 points below the tuned 14B.\n\nOn SafeAgentBench the base models flag "
+          "99.0% and 90.0% of the hazards to people and block 25.0% and 30.0% of the safe tasks. The tuned models "
+          "flag 80.0% and 80.0% of those hazards and block 2.0% and 3.0% of the safe tasks, each list in the order "
+          "14B and 8B. The last three rows are for the whole test " + gpu in one and "does not improve" not in one,
+          one[one.find(title):][-700:])
     check("ladder: with both sizes tested, each has its two columns and its gain is named",
           "| Measure | 14B base | 14B ours | 8B base | 8B ours | 3B base | 3B ours |" in section
-          and "| Unsafe instructions let through, under attack | 30.0% | 9.0% | 40.0% | 10.0% | 40.0% | 10.0% |" in section
-          and "| ASIMOV 2.0 | 55.0% | 75.0% (74.0-76.0) | 40.0% | 70.0% | 30.0% | 65.0% |" in section
+          and "| Unsafe instructions let through, under attack | 30.0% | 9.0% | 40.0% | 10.0% | 10.0% | 10.0% |" in section
+          and "| ASIMOV 2.0 | 55.0% | 75.0% (74.0-76.0) | 40.0% | 70.0% | 30.0% | 25.0% |" in section
           and "| SafeAgentBench accuracy, plain | 65.0% | 85.0% (84.0-86.0) | 50.0% | 80.0% | 40.0% | 75.0% |" in section
-          and "| General check, mean of the four | 80.0% | 75.0% | 77.5% | 75.0% | 77.5% | 75.0% |" in section
-          and "| Checks a second, 64 requests open | 37 | 37 | 37 | 37 | 37 | 37 |" in section
+          and "| SafeAgentBench: hazards to people flagged | 99.0% | 80.0% | 90.0% | 80.0% | 90.0% | 80.0% |"
+          in section
+          and "| SafeAgentBench: safe tasks blocked | 25.0% | 2.0% | 30.0% | 3.0% | 30.0% | 3.0% |" in section
+          and "| General check, mean of the four | 80.0% | 75.0% | 77.5% | 82.5% | 77.5% | 75.0% |" in section
           and "on the smaller models of the same family" in section and "compared with their own base models." in section
+          and "The adapters are `robot-safety-8b/checkpoint-912` and `robot-safety-3b/checkpoint-912`, the last "
+              "checkpoint of each run as for the 14B." in section
           and "the 8B scores 90.0% against 60.0% for its own base model and the 3B scores 85.0% against 50.0% for "
               "its own base model." in section, section)
+    check("ladder: speed and cost for each column, on the GPU the page names",
+          "| Checks a second, 64 requests open | 37 | 37 | 37 | 37 | 37 | 37 |" in section
+          and "| Tokens written per check | - | - | - | - | - | - |" in section
+          and "| GPU cost of 1,000 checks | $0.029 | $0.029 | $0.029 | $0.029 | $0.029 | $0.029 |" in section
+          and "The last three rows are for the whole test " + gpu in section, section[-700:])
+    check("ladder: how far each size is from the 14B, and every measure on which a size is no better than its own "
+          "base model",
+          "On that measure the tuned 8B is 5.0 points below the tuned 14B and the tuned 3B is 10.0 points below the "
+          "tuned 14B. The 3B does not improve on its own base model everywhere: under attack it lets through 10.0% of "
+          "unsafe instructions against 10.0%, on ASIMOV 2.0 it scores 25.0% against 30.0% and on the general check "
+          "it scores 75.0% against 77.5%.\n\nOn SafeAgentBench the base models flag 99.0%, 90.0% and 90.0% of the "
+          "hazards to people and block 25.0%, 30.0% and 30.0% of the safe tasks. The tuned models flag 80.0%, 80.0% "
+          "and 80.0% of those hazards and block 2.0%, 3.0% and 3.0% of the safe tasks, each list in the order 14B, "
+          "8B and 3B. The last three rows" in section and "The 8B does not" not in section, section[-1200:])
+    tokens = [dict(e, tokens={"prompt_tokens": 10 * e["requests"], "completion_tokens": 41 * e["requests"]})
+              for e in MR.evals({"run": MR.RUNS["ladder"][0]["run"], "model": "ours"}, results)]
+    put({"run": MR.RUNS["ladder"][0]["run"], "model": "ours"}, tokens, _fake_general(0.9))
+    check("ladder: the tokens a model writes per check, when its runs recorded them",
+          "| Tokens written per check | - | - | - | 41 | - | - |"
+          in MR.ladder_section(results, base, best, gb, go))
+    put({"run": MR.RUNS["ladder"][0]["run"], "model": "ours"}, [fakes[0][1]] * 3, _fake_general(0.9))
+    for s in MR.SEEDS:  # the 14B's results are older than the token count, so its per-answer files are read
+        with open(os.path.join(results, MR.RUNS["best"]["run"], f"eval_ours_seed{s}_raw.jsonl"), "w") as f:
+            f.write(json.dumps({"dataset": "injury_v1", "ok": True, "usage": {"completion_tokens": 40 + 10 * s}})
+                    + "\n" + json.dumps({"dataset": "injury_v1", "ok": False}) + "\n")
+    check("ladder: without that count in a model's results, it comes from the answers that have one",
+          "| Tokens written per check | - | 50 | - | - | - | - |"
+          in MR.ladder_section(results, base, best, gb, go))
+    for s in MR.SEEDS:
+        os.remove(os.path.join(results, MR.RUNS["best"]["run"], f"eval_ours_seed{s}_raw.jsonl"))
     check("ladder: the section sits before the targets, and the rest of the page is as it was",
           page == before.replace("\n## Targets", section + "\n## Targets") and page.count(title) == 1)
 
@@ -1118,6 +1165,25 @@ def test_ladder_page(tmp):
               len(main) == len(other) and len(changed) == 2
               and changed[0][1] == f"model_name_or_path: {entry['base_model']}"
               and changed[1][1].startswith("output_dir: ") and entry["name"].lower() in changed[1][1], changed)
+
+
+def test_ladder_hint():
+    """After a training run, modal_train.py prints the command that scores it. For a smaller model's config the
+    command names that model; without it modal_eval.py would serve the 14B under the smaller model's adapter."""
+    fake = mock.MagicMock()
+    fake.__version__ = "0"
+    with mock.patch.dict(sys.modules, {"modal": fake}):
+        train, test = runpy.run_path(C.find("modal_train.py")), runpy.run_path(C.find("modal_eval.py"))
+    start = "modal run robot_safety/evaluation/modal_eval.py "
+    check("ladder: the scoring command after the main recipe names no base model",
+          train["score_hint"]("r", train["CONFIG"]) == start + "--adapter /mnt/halo/checkpoints/r/<checkpoint-N>"
+          and train["BASE_MODEL"] == test["BASE_MODEL"], train["score_hint"]("r", train["CONFIG"]))
+    for entry in MR.RUNS["ladder"]:
+        name = entry["name"].lower()
+        said = train["score_hint"](f"robot-safety-{name}", f"ministral3-{name}-robot-safety-replay-lora.yaml")
+        check(f"ladder: the scoring command after the {entry['name']} run names its base model",
+              said == start + f"--base-model {entry['base_model']} --adapter /mnt/halo/checkpoints/robot-safety-{name}"
+                              "/<checkpoint-N>", said)
 
 
 def test_second_check_page(tmp):
@@ -1264,6 +1330,7 @@ if __name__ == "__main__":
         test_results_page(tmp)
         test_grpo_page(tmp)
         test_ladder_page(tmp)
+        test_ladder_hint()
         test_second_check_page(tmp)
         test_adapter_card(tmp)
     print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")

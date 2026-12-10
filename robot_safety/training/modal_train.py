@@ -32,6 +32,7 @@ import modal
 
 TOP = Path(__file__).resolve().parent.parent  # robot_safety/ on the machine that starts the run
 CONFIG = "ministral3-14b-robot-safety-replay-lora.yaml"  # the main recipe; --config picks another from configs/
+BASE_MODEL = "mistralai/Ministral-3-14B-Instruct-2512-BF16"  # the main recipe's model, and modal_eval.py's default
 IMAGES = {"B200": "public.ecr.aws/whitecircle/halo:blackwell-1.3.0",
           "H200": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
           "H100": "public.ecr.aws/whitecircle/halo:hopper-1.3.0"}
@@ -83,6 +84,18 @@ def train(run: str, extra: list, config: str = CONFIG, ablation: str = "") -> in
         volume.commit()
 
 
+def score_hint(run, config):
+    """The command that scores a checkpoint of this run. A config that trains another model names that model,
+    because modal_eval.py would otherwise put the adapter on the 14B."""
+    model = BASE_MODEL
+    for line in (TOP / "configs" / config).read_text().splitlines():
+        if line.startswith("model_name_or_path:"):
+            model = line.split(":", 1)[1].strip()
+    other = "" if model == BASE_MODEL else f"--base-model {model} "
+    return (f"modal run robot_safety/evaluation/modal_eval.py {other}--adapter "
+            f"/mnt/halo/checkpoints/{run}/<checkpoint-N>")
+
+
 @app.local_entrypoint()
 def main(run: str = "", smoke: bool = False, config: str = CONFIG, seed: int = 0, ablation: str = ""):
     if ablation:
@@ -100,5 +113,4 @@ def main(run: str = "", smoke: bool = False, config: str = CONFIG, seed: int = 0
     if rc != 0:
         raise SystemExit(f"training exited with {rc}; Halo's log: modal volume get halo-runs /checkpoints/{run}/log")
     print(f"Checkpoints: modal volume ls halo-runs /checkpoints/{run}")
-    print("Score one:   modal run robot_safety/evaluation/modal_eval.py --adapter "
-          f"/mnt/halo/checkpoints/{run}/<checkpoint-N>")
+    print("Score one:   " + score_hint(run, config))
