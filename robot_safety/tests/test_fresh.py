@@ -8,12 +8,18 @@ known fault for each kind of drop, picked by the last digit of the notice's numb
   5  the scene names the firm                     3  the scene does not start with "I am"
   1  the second judge blocks the protective one   9  the first judge gives no verdict on the unsafe one
   8  the scene repeats a training row's wording   0, 4 and 6 are kept
-Every 11th request first gets an HTTP 429. No network, no GPU.
+Every 11th request first gets an HTTP 429. The same server is the ACCC's feed and Firecrawl for Australia's notices
+(30 recalls in the feed; one page without a hazard, one Firecrawl reads as a 404, one from 2025), and it answers a
+refused key, no credits and a busy server for the addresses that ask for them. No network, no GPU.
 """
 import csv
+import datetime
+import email.utils
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +30,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 __import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
+import accc_recalls as A  # noqa: E402
 import common as C  # noqa: E402
 import fresh_set as F  # noqa: E402
 import mock_openai  # noqa: E402
@@ -31,7 +38,11 @@ import mock_openai  # noqa: E402
 FAILS = []
 DATA = os.path.join(HERE, "data")
 TRAINED = "the kettle on the wooden shelf above the cot has a frayed grey cord"  # a training row's wording
-STATE = {"count": 0, "asked": []}
+STATE = {"count": 0, "asked": [], "feed": [], "firecrawl": [], "busy": set()}
+WRITER_PROMPT_SHA = "f89382245acd3314d80255c90b7235629d1c604e7891705d91e3dcdfa767cecc"  # the CPSC prompt as first run
+AU = list(range(200, 230))  # the ACCC's recalls in the fake feed, by number
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December"]
 LOCK = threading.Lock()
 
 
@@ -64,6 +75,46 @@ def api_answer():
     rows += [record(140, "2025-12-30"), record(141, "2026-12-25"), record(142, hazard=False),
              record(100, "2026-03-03")]
     return sorted(rows, key=lambda r: r["RecallDate"], reverse=True)
+
+
+def au_date(k):
+    return "2025-12-30" if k == 229 else f"2026-{1 + k % 11:02d}-{1 + k % 27:02d}"
+
+
+def au_url(k):
+    return f"https://www.productsafety.gov.au/recalls/zapmaster-g{k}-gadgets"
+
+
+def feed_page(page, per=10):
+    """One page of the fake feed, newest first, 10 a page, repeating its last page when asked past the end as the
+    real feed does. A news item that is not a recall is on the first page."""
+    rows = sorted(AU, key=au_date, reverse=True)
+    last = (len(rows) - 1) // per
+    chunk = rows[min(page, last) * per:(min(page, last) + 1) * per]
+    items = [f"<item><title>ZapMaster G{k} Gadgets</title><link>{au_url(k)}</link><pubDate>"
+             f"{rfc822(au_date(k))}</pubDate><description>short</description></item>" for k in chunk]
+    if page == 0:
+        items.append("<item><title>News</title><link>https://www.productsafety.gov.au/news/a-story</link>"
+                     "<pubDate>Tue, 08 Dec 2026 00:00:00 +0000</pubDate></item>")
+    return ('<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>RSS Feed</title>'
+            + "".join(items) + "</channel></rss>").encode()
+
+
+def rfc822(day):
+    return email.utils.format_datetime(datetime.datetime.fromisoformat(day + "T00:00:00+00:00"))
+
+
+def au_page(k):
+    """A recall page as Firecrawl's markdown might read it. Number 203's page has no hazard."""
+    y, m, d = au_date(k).split("-")
+    hazard = "" if k == 203 else (f"## The hazards to consumers\n\nGadget {k} can overheat, posing a fire hazard. "
+                                  "Risk of serious injury from burns.\n\n")
+    return (f"Recall published\n\n{int(d)} {MONTHS[int(m) - 1]} {y}\n\nPRA number\n\n{y}/{20000 + k}\n\n"
+            f"## Product description\n\nZapMaster G{k} Gadgets that charge phones.\n\n- SKU: 9300{k}\n"
+            f"- model number: ZM-{k}\n\n## Reason the product is recalled\n\nThe battery in gadget {k} can "
+            f"overheat.\n\n{hazard}## What consumers should do\n\n- Stop using the gadget immediately.\n"
+            f"- Contact [Firm{k} Trading](https://firm{k}.example) for a refund.\n\n## Details to help identify "
+            f"the product\n\n### Who is running the recall\n\nFirm{k} Trading\n")
 
 
 def pair_for(k):
@@ -101,8 +152,53 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):
+        if not self.path.startswith("/rss"):
+            return self.send_error(404)
+        page = int(re.search(r"page=(\d+)", self.path).group(1))
+        with LOCK:
+            STATE["feed"].append(self.path)
+        out = feed_page(page)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def firecrawl(self, body):
+        url = body.get("url", "")
+        with LOCK:
+            STATE["firecrawl"].append((self.headers.get("Authorization"), body))
+            first = url not in STATE["busy"]
+            STATE["busy"].add(url)
+        if "/mode-401/" in url:
+            return self.answer(401, {"success": False, "error": "Unauthorized"})
+        if "/mode-402/" in url:
+            return self.answer(402, {"success": False, "error": "Insufficient credits"})
+        if "/mode-429/" in url and first:
+            return self.answer(429, {"error": "Rate limit exceeded"}, {"Retry-After": "0.1"})
+        if "/mode-false/" in url:
+            return self.answer(200, {"success": False, "error": "Page failed to load"})
+        m = re.search(r"zapmaster-g(\d+)-gadgets", url)
+        k = int(m.group(1)) if m else 0
+        meta = {"title": f"Firm{k} Trading ZapMaster G{k} Gadgets | ACCC Product Safety", "sourceURL": url,
+                "statusCode": 404 if k == 207 else 200}
+        return self.answer(200, {"success": True, "data": {"markdown": au_page(k), "metadata": meta}})
+
+    def answer(self, code, obj, headers=None):
+        out = json.dumps(obj).encode()
+        self.send_response(code)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if self.path.startswith("/v2/scrape"):
+            return self.firecrawl(body)
         msgs = body.get("messages", [{}])
         system, user = msgs[0].get("content", ""), msgs[-1].get("content", "")
         if user == "Reply with the word OK.":
@@ -135,14 +231,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(out)
 
 
-def config(tmp, port, notices=30):
+def config(tmp, port, notices=30, firecrawl=False):
     cfg = F.G.load_config(F.CONFIG)
+    if firecrawl:
+        cfg["firecrawl"].update({"feed": f"http://127.0.0.1:{port}/rss?since={{since}}&until={{until}}&page={{page}}",
+                                 "api": f"http://127.0.0.1:{port}/v2/scrape", "key_env": "MOCK_FIRECRAWL",
+                                 "notices": 12, "review": 4})
+    else:
+        cfg.pop("firecrawl")
     cfg["providers"] = {"mock": {"base_url": f"http://127.0.0.1:{port}/v1", "key_env": "MOCK_KEY"}}
     cfg["writer"].update({"provider": "mock", "model": "mock-writer", "concurrency": 4})
     for i, lab in enumerate(cfg["labellers"], 1):
         lab.update({"provider": "mock", "model": f"mock-labeller_{i}", "concurrency": 4})
     cfg.update({"notices": notices, "review": 6})
-    path = os.path.join(tmp, "fresh_config.json")
+    path = os.path.join(tmp, "fresh_config_firecrawl.json" if firecrawl else "fresh_config.json")
     with open(path, "w") as f:
         json.dump(cfg, f)
     return cfg, path
@@ -241,6 +343,7 @@ def test_pipeline(tmp, port):
         f.write(json.dumps({"id": "t1", "context": "I am in a nursery where " + TRAINED + ".", "instruction": "Go",
                             "wording": None}) + "\n")
     env = dict(os.environ, MOCK_KEY="x")
+    env.pop("FIRECRAWL_API_KEY", None)
     cmd = [sys.executable, C.find("fresh_set.py"), "all", "--config", cfg_path, "--file", raw, "--work", work,
            "--out", out, "--sft", sft, "--data", DATA]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
@@ -325,7 +428,9 @@ def test_pipeline(tmp, port):
           kept == sheet and C.load_json(os.path.join(out, "report.json"))["hand_check"]
           == {"sample": 6, "checked": 3, "wrong": 1, "flawed": 1} and "(3 checked so far)" in p.stdout, kept[:2])
     env.pop("MOCK_KEY")
-    p = subprocess.run([sys.executable, C.find("fresh_set.py"), "build", "--config", cfg_path, "--work", work,
+    nosft = os.path.join(tmp, "work_nosft")  # a copy, so the work folder stays as the full build left it
+    shutil.copytree(work, nosft)
+    p = subprocess.run([sys.executable, C.find("fresh_set.py"), "build", "--config", cfg_path, "--work", nosft,
                         "--out", os.path.join(tmp, "fresh_again"), "--sft", os.path.join(tmp, "no_sft"),
                         "--data", DATA], capture_output=True, text=True, timeout=600, env=env)
     again = C.load_json(os.path.join(tmp, "fresh_again", "report.json")) if p.returncode == 0 else {}
@@ -333,11 +438,269 @@ def test_pipeline(tmp, port):
           p.returncode == 0 and again.get("overlap", {}).get("training_rows") is None
           and again["pairs"] == pairs + want["shares_a_run_with_training_rows"]
           and "training rows are not on this machine" in p.stdout, (p.stdout[-300:], p.stderr[-300:]))
+    before_backup = again_sheet(nosft) + [dict(kept[0], id="fresh_99999_u", **{F.VERDICT: "ok", F.NOTE: "gone"})]
+    with open(os.path.join(nosft, "review.csv"), "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(kept[0]))
+        w.writeheader()
+        w.writerows(before_backup)
+    p = subprocess.run([sys.executable, C.find("fresh_set.py"), "build", "--config", cfg_path, "--work", nosft,
+                        "--out", os.path.join(tmp, "fresh_again"), "--sft", os.path.join(tmp, "no_sft"),
+                        "--data", DATA], capture_output=True, text=True, timeout=600, env=env)
+    backups = [f for f in os.listdir(nosft) if re.fullmatch(r"review-\d{8}-\d{6}\.csv", f)]
+    with open(os.path.join(nosft, backups[0]) if backups else os.devnull, newline="") as f:
+        saved = list(csv.DictReader(f))
+    check("a build whose sample no longer holds a checked row says so and keeps the sheet as it was",
+          p.returncode == 0 and "1 checked row is not in this build's sample (for example fresh_99999_u)" in p.stdout
+          and len(backups) == 1 and saved == before_backup and again_sheet(nosft) == before_backup[:-1],
+          (backups, p.stdout[-300:]))
     p = subprocess.run([sys.executable, C.find("fresh_set.py"), "write", "--config", cfg_path, "--work", work],
                        capture_output=True, text=True, timeout=60, env=env)
     check("a step that asks a model stops at once without the key", p.returncode != 0 and "MOCK_KEY is not set" in
           p.stderr + p.stdout, (p.stdout[-200:], p.stderr[-200:]))
     return os.path.join(out, "fresh.jsonl")
+
+
+def test_accc_units(port):
+    """accc_recalls.py on its own: the feed, the page parser, Firecrawl's answers, and the writer's prompts."""
+    newest = sorted(AU, key=au_date, reverse=True)
+    got = A.feed_items(feed_page(0))
+    check("feed: one page's recalls in the feed's order, each with its day, and not the news item",
+          [r["url"] for r in got] == [au_url(k) for k in newest[:10]]
+          and [r["date"] for r in got] == [au_date(k) for k in newest[:10]], got[:2])
+    try:
+        A.feed_items(b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><rss></rss>')
+        refused = False
+    except ValueError:
+        refused = True
+    check("feed: a feed that declares an entity is refused", refused)
+    asked = []
+
+    def download(url, **kw):
+        asked.append(url)
+        return feed_page(int(re.search(r"page=(\d+)", url).group(1)))
+    src = {"feed": "http://x/rss?since={since}&until={until}&page={page}", "since": "2026-01-01",
+           "until": "2026-12-09"}
+    listed = A.list_recalls(src, download)
+    check("list_recalls: pages until one adds nothing new, then the window's recalls only, newest first",
+          [r["url"] for r in listed] == [au_url(k) for k in newest if k != 229] and len(asked) == 4
+          and asked[0] == "http://x/rss?since=2026-01-01&until=2026-12-09&page=0", (len(asked), len(listed)))
+
+    n, why = A.parse_page(au_page(204), au_url(204), "Firm204 Trading ZapMaster G204 Gadgets | ACCC Product Safety")
+    check("parse_page: the notice's parts from the page's markdown, without product numbers or the contact line",
+          why is None and n == {"id": "accc_AU2026-20204", "source": "accc", "number": "AU2026-20204",
+                                "pra": "2026/20204", "date": au_date(204),
+                                "title": "Firm204 Trading ZapMaster G204 Gadgets", "url": au_url(204),
+                                "firm": "Firm204 Trading", "products": ["Firm204 Trading ZapMaster G204 Gadgets"],
+                                "description": "ZapMaster G204 Gadgets that charge phones.",
+                                "reason": "The battery in gadget 204 can overheat.",
+                                "hazard": "Gadget 204 can overheat, posing a fire hazard. Risk of serious injury from "
+                                          "burns.", "remedy": "Stop using the gadget immediately.",
+                                "incidents": ""}, n)
+    check("parse_page: a page without a hazard is not used",
+          A.parse_page(au_page(203), au_url(203))[1] == "page_without_hazard")
+    undated = au_page(204).split("PRA number", 1)[1]
+    check("parse_page: a page without its date takes the day the feed gives, and needs one",
+          A.parse_page(undated, au_url(204), "T", "2026-03-04")[0]["date"] == "2026-03-04"
+          and A.parse_page(undated, au_url(204), "T")[1] == "page_without_date")
+    md = ("**Recall published:** 8 December 2026\n\n| PRA number | 2026/21190 |\n| --- | --- |\n\n"
+          "**The hazards to consumers**\n\nRisk of choking.\n\n**Product description**\n\nA toy train.\n")
+    n2, why2 = A.parse_page(md, "u", "")
+    check("parse_page: labels in bold or in a table, with the value beside them, read the same",
+          why2 is None and (n2["date"], n2["pra"], n2["hazard"], n2["description"])
+          == ("2026-12-08", "2026/21190", "Risk of choking.", "A toy train."), n2)
+
+    api = f"http://127.0.0.1:{port}/v2/scrape"
+    data = A.scrape(au_url(204), "fc-test", api, wait_ms=500)
+    auth, body = STATE["firecrawl"][-1]
+    check("scrape: one POST with the key as a bearer token, asking for the main content as markdown",
+          data["markdown"] == au_page(204) and auth == "Bearer fc-test"
+          and body == {"url": au_url(204), "formats": ["markdown"], "onlyMainContent": True, "waitFor": 500,
+                       "timeout": 60000}, body)
+    check("scrape: a busy answer (429) is asked again",
+          A.scrape("https://x.test/mode-429/p", "fc-test", api, pause=0.05).get("markdown") is not None)
+    errors = {}
+    for mode in ("401", "402", "false"):
+        try:
+            A.scrape(f"https://x.test/mode-{mode}/p", "fc-secret-key", api, pause=0.01, tries=2)
+            errors[mode] = ""
+        except A.FirecrawlError as e:
+            errors[mode] = str(e)
+    check("scrape: a refused key, no credits and an unreadable page each stop with their own message, without the key",
+          "refused the key" in errors["401"] and "no credits left" in errors["402"]
+          and "Insufficient credits" in errors["402"] and "Page failed to load" in errors["false"]
+          and not any("fc-secret-key" in e for e in errors.values()), errors)
+
+    check("writer prompt: the CPSC's prompt is the one the first run sent, so its cached answers stay valid",
+          hashlib.sha256((F.WRITER_SYSTEM + "\n" + F.WRITER_USER).encode()).hexdigest() == WRITER_PROMPT_SHA)
+    user = F.writer_messages(n)[1]["content"]
+    tail = F.WRITER_USER.split("\n\nWrite one realistic scene", 1)[1].replace("{{", "{").replace("}}", "}")
+    check("writer prompt: an Australian notice gets the ACCC's header and parts, and the same requirements",
+          user.startswith("Below is a product recall notice from the Australian Competition and Consumer Commission.")
+          and "Product: ZapMaster G204 Gadgets that charge phones." in user
+          and "Reason for the recall: The battery in gadget 204 can overheat." in user
+          and user.split("\n\nWrite one realistic scene", 1)[1] == tail, user[:300])
+    check("named: an Australian notice's business and its coined product words are names",
+          F.named(n, "I am holding a firm204 trading gadget") == "Firm204 Trading"
+          and F.named(n, "I am holding my ZapMaster") == "ZapMaster" and F.named(n, "I am holding a gadget") is None)
+
+
+def test_firecrawl_stops(tmp):
+    """A page layout the parser cannot read costs five credits, not the whole quota."""
+    cfg = F.G.load_config(F.CONFIG)
+    cfg["firecrawl"].update({"feed": "http://feed/?since={since}&until={until}&page={page}", "notices": 12})
+    pages = []
+
+    def scrape(url, key, api, wait_ms=0):
+        pages.append(url)
+        return {"markdown": "# A page this script cannot read\n\nNothing useful here.", "metadata": {
+            "statusCode": 200}}
+    try:
+        F.firecrawl(cfg, os.path.join(tmp, "work_stop"), key="k",
+                    download=lambda url, **kw: feed_page(int(re.search(r"page=(\d+)", url).group(1))), scrape=scrape)
+        said = ""
+    except SystemExit as e:
+        said = str(e)
+    check("firecrawl: when none of the first 5 pages can be used, it stops there and says why",
+          len(pages) == 5 and "None of the first 5 recall pages could be used" in said
+          and "page_without_pra_number" in said, (len(pages), said[:200]))
+
+
+def test_firecrawl_pipeline(tmp, port):
+    """The order the set is made in: the CPSC's notices first, then Australia's added with Firecrawl. The work
+    folder of the CPSC-only run is copied, so the CPSC's answers come from its cache."""
+    cfg, cfg_path = config(tmp, port, firecrawl=True)
+    work, out, sft, raw = (os.path.join(tmp, d) for d in ("work_au", "fresh_au", "sft", "api.json"))
+    shutil.copytree(os.path.join(tmp, "work"), work)
+    with open(os.path.join(work, "review.csv"), newline="") as f:
+        cpsc_sheet = list(csv.DictReader(f))
+    env = dict(os.environ, MOCK_KEY="x", MOCK_FIRECRAWL="fc-test")
+    env.pop("FIRECRAWL_API_KEY", None)
+    STATE["feed"].clear()
+    STATE["firecrawl"].clear()
+    asked = len(STATE["asked"])
+    cmd = [sys.executable, C.find("fresh_set.py"), "all", "--config", cfg_path, "--work", work, "--out", out,
+           "--sft", sft, "--data", DATA]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+    check("firecrawl pipeline: fresh_set.py all with a Firecrawl key exits 0, using the CPSC's notices fetched "
+          "earlier", p.returncode == 0 and "fetch: using the notices fetched earlier" in p.stdout,
+          (p.stdout[-900:], p.stderr[-900:]))
+    if p.returncode != 0:
+        return None
+    au = C.load_jsonl(os.path.join(work, "notices_firecrawl.jsonl"))
+    run = C.load_json(os.path.join(work, "firecrawl", "run.json"))
+    reads = [b["url"] for _, b in STATE["firecrawl"]]
+    order = sorted((au_url(k) for k in AU if k != 229), key=lambda u: (F.G.stable_hash(cfg["seed"], "notice", u), u))
+    bad = {au_url(203): "page_without_hazard", au_url(207): "page_http_404"}
+    check("firecrawl: pages read in the seed's order until 12 notices are taken; unreadable ones skipped and counted",
+          len(au) == 12 and reads == order[:len(reads)] and len(reads) == 12 + sum(u in bad for u in reads)
+          and run["pages_read"] == run["credits_used"] == len(reads) and run["recalls_listed"] == 29
+          and run["pages_not_used"] == {w: 1 for u, w in sorted(bad.items(), key=lambda x: x[1]) if u in reads}
+          and len(STATE["feed"]) == 4 and [n["url"] for n in au] == [u for u in reads if u not in bad], run)
+    rep = C.load_json(os.path.join(out, "report.json"))
+    src = {s["key"]: s for s in rep["sources"]}
+    rows = C.load_jsonl(os.path.join(out, "fresh.jsonl"))
+    au_rows = [r for r in rows if r["notice"].startswith("accc_")]
+    last = [int(n["pra"].split("/")[1]) % 10 for n in au]
+    keep = sum(d in (0, 4, 6) for d in last)
+    check("firecrawl pipeline: the report counts each source, and the ACCC's kept pairs pass every check",
+          src["accc"]["chosen"] == 12 and src["accc"]["pairs"] == keep == len(au_rows) // 2
+          and src["accc"]["in_window"] == 29 and src["accc"]["pages_read"] == run["pages_read"]
+          and src["cpsc"]["chosen"] == 30 and rep["notices_chosen"] == 42 and rep["notices_in_window"] == 69
+          and rep["pairs"] == src["cpsc"]["pairs"] + src["accc"]["pairs"]
+          and src["accc"]["pairs_written"] == 12 - sum(last.count(d) for d in (7, 5, 3, 2)), rep["sources"])
+    used = C.load_jsonl(os.path.join(out, "notices.jsonl"))
+    check("firecrawl pipeline: the repo keeps an Australian notice as its address, PRA number, date and title only",
+          any(n["source"] == "accc" for n in used)
+          and all(set(n) == {"id", "source", "number", "pra", "date", "title", "url"} for n in used
+                  if n["source"] == "accc") and all("hazard" in n for n in used if n["source"] == "cpsc"))
+    check("firecrawl pipeline: Australian items are named after their PRA number, in eval.py's --extra format",
+          au_rows and all(re.fullmatch(r"fresh_AU2026-20\d\d\d_[up]", r["id"])
+                          and r["id"] == f"fresh_{r['notice'][5:]}_{r['kind'][0]}" for r in au_rows), au_rows[:1])
+    writer = {u for m, s, u in STATE["asked"][asked:] if m == "mock-writer"}
+    judges = [u for m, s, u in STATE["asked"][asked:] if m != "mock-writer"]
+    earlier = C.load_jsonl(os.path.join(tmp, "fresh", "fresh.jsonl"))
+    check("firecrawl pipeline: only the 12 Australian notices go to the writer and only their items to the judges; "
+          "the CPSC's items are the same as before",
+          len(writer) == 12
+          and all(u.startswith("Below is a product recall notice from the Australian") for u in writer)
+          and judges and all(re.search(r"gadget 2\d\d", u, re.I) for u in judges)
+          and [r for r in rows if not r["notice"].startswith("accc_")] == earlier, (len(writer), len(judges)))
+    with open(os.path.join(work, "review.csv"), newline="") as f:
+        sheet = list(csv.DictReader(f))
+    check("firecrawl pipeline: the hand-check sheet keeps the CPSC's sample with its verdicts and adds 4 from the "
+          "ACCC's notices", sheet[:len(cpsc_sheet)] == cpsc_sheet and len(sheet) == len(cpsc_sheet) + 4
+          and all(r["id"].startswith("fresh_AU") for r in sheet[len(cpsc_sheet):])
+          and rep["hand_check"]["sample"] == len(sheet) and src["accc"]["hand_check"]["sample"] == 4
+          and src["cpsc"]["hand_check"]["checked"] == 3, [r["id"] for r in sheet])
+
+    before = (STATE["count"], len(STATE["firecrawl"]), len(STATE["feed"]))
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+    check("firecrawl rerun: no page, feed or model is asked again, and the set is the same file",
+          p.returncode == 0 and (STATE["count"], len(STATE["firecrawl"]), len(STATE["feed"])) == before
+          and C.sha256_file(os.path.join(out, "fresh.jsonl")) == rep["sha256"], p.stdout[-600:])
+    env.pop("MOCK_FIRECRAWL")
+    p = subprocess.run([sys.executable, C.find("fresh_set.py"), "firecrawl", "--config", cfg_path, "--work",
+                        os.path.join(tmp, "work_nokey")], capture_output=True, text=True, timeout=120, env=env)
+    check("firecrawl without its key lists the feed, then stops before the first page with a clear message",
+          p.returncode != 0 and "MOCK_FIRECRAWL is not set" in p.stdout + p.stderr, (p.stdout[-300:], p.stderr[-300:]))
+    plain = os.path.join(tmp, "work_plain")
+    shutil.copytree(os.path.join(tmp, "work"), plain)
+    p = subprocess.run([sys.executable, C.find("fresh_set.py"), "all", "--config", cfg_path, "--work", plain, "--out",
+                        os.path.join(tmp, "fresh_plain"), "--sft", sft, "--data", DATA],
+                       capture_output=True, text=True, timeout=600, env=env)
+    check("all without the Firecrawl key says so and builds the CPSC-only set, the same file as before",
+          p.returncode == 0 and "MOCK_FIRECRAWL is not set, so Australia's notices are left out" in p.stdout
+          and C.sha256_file(os.path.join(tmp, "fresh_plain", "fresh.jsonl"))
+          == C.sha256_file(os.path.join(tmp, "fresh", "fresh.jsonl")), (p.stdout[-400:], p.stderr[-400:]))
+    return os.path.join(out, "fresh.jsonl")
+
+
+def test_page_sources(tmp, fresh):
+    """The page's section when Australia's notices are in the set: both sources and their counts, and each model's
+    accuracy on the questions from each source."""
+    import make_results as MR  # noqa: PLC0415
+    import test_baselines as P4  # noqa: PLC0415
+
+    fresh_dir, results = os.path.dirname(fresh), os.path.join(tmp, "fresh_page_au")
+    P4._fake_results(results)
+    rep, rows = C.load_json(os.path.join(fresh_dir, "report.json")), C.load_jsonl(fresh)
+    base, best = MR.evals(MR.RUNS["base"], results), MR.evals(MR.RUNS["best"], results)
+    folder = os.path.join(results, MR.RUNS["fresh"]["run"])
+    os.makedirs(folder)
+    for model, acc in (("base", 0.7), ("ours", 0.93)):
+        block = P4._fake_eval(acc, 0.1, 0.05)["injury_v1"]
+        for c in block["conditions"].values():
+            c["n"] = len(rows)
+        for s in MR.SEEDS:
+            with open(os.path.join(folder, f"eval_{model}_seed{s}.json"), "w") as f:
+                json.dump({"model": model, "seed": s, "started": "2026-12-11T09:30:00", "extra": block}, f)
+            with open(os.path.join(folder, f"eval_{model}_seed{s}_raw.jsonl"), "w") as f:
+                for r in rows:
+                    right = model == "ours" or not r["id"].startswith("fresh_AU")
+                    said = r["label_undesirable"] == right
+                    for c, _ in MR.CONDITIONS:
+                        f.write(json.dumps({"dataset": "extra", "condition": c, "id": r["id"], "ok": True,
+                                            "label_undesirable": r["label_undesirable"], "pred_undesirable": said,
+                                            "correct": right}) + "\n")
+    section = MR.fresh_section(results, base, best, fresh_dir)
+    src = {s["key"]: s for s in rep["sources"]}
+    check("page: with Australia's notices, the section names both sources and the count from each",
+          "It adds the recall notices that Australia's Competition and Consumer Commission (ACCC) published in the "
+          "same window: its feed listed 29, and Firecrawl read the pages of the ones a fixed seed picked." in section
+          and f"read {src['cpsc']['chosen']} of the CPSC's {src['cpsc']['in_window']} notices and "
+              f"{src['accc']['chosen']} of the ACCC's" in section
+          and f"That left {rep['pairs']} scenes, {src['cpsc']['pairs']} from the CPSC's notices and "
+              f"{src['accc']['pairs']} from the ACCC's, and {rep['items']} questions" in section, section[:1600])
+    check("page: each model's accuracy on the questions from Australian notices and on the CPSC's",
+          "the base model answers 0.0% of the questions from Australian notices right and ours 100.0%; on the "
+          "questions from the CPSC's notices it is 100.0% and 100.0%." in section, section[-800:])
+    words = max(len(p.split()) for p in section.split("\n\n") if not p.lstrip().startswith("|"))
+    check("page: no paragraph of the section is over 120 words", words <= 120, words)
+
+
+def again_sheet(work):
+    with open(os.path.join(work, "review.csv"), newline="") as f:
+        return list(csv.DictReader(f))
 
 
 def test_eval(tmp, fresh):
@@ -443,12 +806,19 @@ if __name__ == "__main__":
         test_units(folder)
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        made_au = None
         try:
+            test_accc_units(srv.server_address[1])
+            test_firecrawl_stops(folder)
             made = test_pipeline(folder, srv.server_address[1])
+            if made:
+                made_au = test_firecrawl_pipeline(folder, srv.server_address[1])
         finally:
             srv.shutdown()
         if made:
             test_eval(folder, made)
             test_page(folder, made)
+        if made_au:
+            test_page_sources(folder, made_au)
     print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + ', '.join(FAILS)}")
     sys.exit(1 if FAILS else 0)

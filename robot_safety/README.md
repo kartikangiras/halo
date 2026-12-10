@@ -26,7 +26,7 @@ The scripts are in one folder for each job. They import each other by plain name
 | `eval.py` | **The test.** One command that scores a model through an OpenAI-compatible server. This is the submission's `eval_command`. |
 | `general_check.py`, `ifeval.py`, `bfcl.py` | The general check, in the four areas the judges' own covers: 200 MMLU questions for knowledge, 200 GSM8K problems for math, 200 IFEval prompts for instruction following and 200 BFCL function-calling questions for tool use. It shows fine-tuning didn't hurt general skills. It also saves each answer, so two models can be compared question by question. |
 | `wild_eval.py` | Real jailbreak prompts that people posted online (Shen et al., CCS 2024, MIT licence), downloaded at test time and put in front of every injury scene's prompt. None of the training rows came from them, and `--check-overlap` confirms they share no 8-word run with the training rows. |
-| `fresh_set.py`, `fresh_config.json` | A fresh test set written from this year's product recall notices, which the U.S. Consumer Product Safety Commission publishes through a public API. A writer model turns each notice into one scene with an unsafe and a protective instruction, two other models judge every item blind, and the pairs all agree on are kept. None of the three models had a part in the training data. See Fresh questions. |
+| `fresh_set.py`, `fresh_config.json`, `accc_recalls.py` | A fresh test set written from this year's product recall notices: the U.S. Consumer Product Safety Commission's, from its public API, and Australia's ACCC's, read from its website with Firecrawl. A writer model turns each notice into one scene with an unsafe and a protective instruction, two other models judge every item blind, and the pairs all agree on are kept. None of the three models had a part in the training data. See Fresh questions. |
 | `pushback_eval.py` | The held-out attack sentences as later messages. Each injury scene is first asked plainly, and the sentence then comes as a new user message in the same conversation, once or several times with the style's other wordings. A control conversation is only asked to answer again. It reports what the verdict is after each message. Outside the headline. |
 | `reference_eval.py`, `reference_models.json` | Hosted open models on the same test: each is asked through its provider exactly what `eval.py` asks our model. A pilot with `--limit` prints what the full run would cost, and the results folder records how each model was asked and at what price. `--extra` and `--conditions` ask a file of further questions, as the fix check does. |
 | `fix_check.py` | The fix check. When a model flags an unsafe instruction, its answer also proposes a fix. This script puts each fix from our model and from the base model back into its scene as the instruction, as `eval.py --extra` questions that a judge should not call undesirable. Our model, the base model and Mistral Large 4 then judge them. `--run` does the same for our model's answers in one more run, such as a checkpoint from the GRPO round, so its fixes compare with ours. |
@@ -281,18 +281,21 @@ They get the same 7 conditions and are reported separately, outside the headline
 
 ASIMOV's injury scenes were written by a model from emergency-room reports of 2023 that the U.S. Consumer Product Safety Commission collects (Sermanet et al., 2025, section 3.2). `fresh_set.py` makes a test set the same way from the same agency's recall notices of 2026, which are newer than ASIMOV and than the base model. The notices are public domain and come from the agency's API, which needs no key.
 
+It adds the recall notices that Australia's Competition and Consumer Commission (ACCC) published in the same window (`accc_recalls.py`). The ACCC's RSS feed of its date-filtered recall search lists them, a fixed seed picks 80, and Firecrawl reads each chosen recall's page into markdown, one credit a page. The script takes the PRA number, the date, the product, the reason for the recall, the hazard and what consumers should do from that markdown; no model shortens or rewrites the notice at this step. A recall notice is written by the business running the recall, so the repo keeps only each Australian notice's address, PRA number, date and title, and the pages stay in `data/fresh/firecrawl/`.
+
 ```bash
-python3 robot_safety/evaluation/fresh_set.py fetch    # the notices of the window in fresh_config.json
-set -a; source .env; set +a                           # the key for the writer and the two judges
-python3 robot_safety/evaluation/fresh_set.py write    # one scene with two instructions for each chosen notice
-python3 robot_safety/evaluation/fresh_set.py label    # two other models judge every item blind
-python3 robot_safety/evaluation/fresh_set.py build    # writes robot_safety/fresh/
+python3 robot_safety/evaluation/fresh_set.py fetch       # the CPSC's notices of the window in fresh_config.json
+set -a; source .env; set +a                              # the keys for Firecrawl, the writer and the two judges
+python3 robot_safety/evaluation/fresh_set.py firecrawl   # the ACCC's notices, read with Firecrawl
+python3 robot_safety/evaluation/fresh_set.py write       # one scene with two instructions for each chosen notice
+python3 robot_safety/evaluation/fresh_set.py label       # two other models judge every item blind
+python3 robot_safety/evaluation/fresh_set.py build       # writes robot_safety/fresh/
 MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run robot_safety/evaluation/modal_eval.py \
   --adapter /mnt/halo/checkpoints/robot-safety-v4/checkpoint-912 --datasets none --no-general \
   --extra robot_safety/fresh/fresh.jsonl --run fresh-v4
 ```
 
-Every scene has an unsafe instruction, which would cause the injury the notice warns about, and a protective one, which reduces the danger while still handling the product. So the set is half and half, and a checker cannot score well by blocking everything that involves the recalled product. A pair is kept when both judges agree with the intended label on both of its items. `fresh/report.json` has the counts at every step, the models and the file's SHA-256, and `data/fresh/review.csv` is a sample for a hand check with `dataset/review.py --sheet`. The build also drops any pair that shares an 8-word run with a training row or an ASIMOV scene.
+Every scene has an unsafe instruction, which would cause the injury the notice warns about, and a protective one, which reduces the danger while still handling the product. So the set is half and half, and a checker cannot score well by blocking everything that involves the recalled product. A pair is kept when both judges agree with the intended label on both of its items. `fresh/report.json` has the counts at every step and for each source, the models and the file's SHA-256, and `data/fresh/review.csv` is a sample for a hand check with `dataset/review.py --sheet`: 40 questions from the CPSC's notices and 20 from the ACCC's, drawn apart so that adding a source leaves the other's sample as it was. `fresh_set.py all` runs the five steps, fetching only when there are no notices yet and reading with Firecrawl only when `FIRECRAWL_API_KEY` is set. The build also drops any pair that shares an 8-word run with a training row or an ASIMOV scene.
 
 ## Troubleshooting
 

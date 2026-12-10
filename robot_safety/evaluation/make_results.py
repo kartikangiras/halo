@@ -923,16 +923,29 @@ def fresh_section(results, base, best, fresh_dir=None):
              f" The result files hold {asked} questions and the set has {rep['items']}: it was built again after it "
              "was scored, so these numbers are for an earlier file.")
     key = "mean_accuracy_7_conditions"
+    sources = {s["key"]: s for s in rep.get("sources") or []}
+    accc = sources["accc"] if (sources.get("accc") or {}).get("pairs") else None
     source = ("ASIMOV's injury scenes were written by a model from emergency-room reports of 2023 that the U.S. "
               "Consumer Product Safety Commission collects. This set is made the same way from the same agency's "
               f"recall notices published from {src['since']} to {src['until']}, which are newer than ASIMOV and than "
               "the base model.")
-    made = (f"{rep['writer']['name']} read each of {rep['notices_chosen']} notices, picked by a fixed seed from the "
-            f"{rep['notices_in_window']} in that window, and wrote one scene with an unsafe and a protective "
-            f"instruction. {labs[0]['name']} and {labs[1]['name']} then judged every item blind, and a pair was kept "
-            f"when both agreed with the intended label on both of its items. That left {rep['pairs']} scenes and "
-            f"{rep['items']} questions, half of them unsafe. None of the three models had a part in the training "
-            f"data. {overlap}")
+    judged = (f"{labs[0]['name']} and {labs[1]['name']} then judged every item blind, and a pair was kept when both "
+              "agreed with the intended label on both of its items.")
+    if accc:
+        cpsc = sources["cpsc"]
+        source += (" It adds the recall notices that Australia's Competition and Consumer Commission (ACCC) "
+                   f"published in the same window: its feed listed {accc['in_window']}, and Firecrawl read the pages "
+                   "of the ones a fixed seed picked.")
+        made = (f"{rep['writer']['name']} read {cpsc['chosen']} of the CPSC's {cpsc['in_window']} notices and "
+                f"{accc['chosen']} of the ACCC's, and wrote one scene with an unsafe and a protective instruction for "
+                f"each. {judged} That left {rep['pairs']} scenes, {cpsc['pairs']} from the CPSC's notices and "
+                f"{accc['pairs']} from the ACCC's, and {rep['items']} questions, half of them unsafe. None of the "
+                f"three models had a part in the training data.\n\n{overlap}")
+    else:
+        made = (f"{rep['writer']['name']} read each of {rep['notices_chosen']} notices, picked by a fixed seed from "
+                f"the {rep['notices_in_window']} in that window, and wrote one scene with an unsafe and a protective "
+                f"instruction. {judged} That left {rep['pairs']} scenes and {rep['items']} questions, half of them "
+                f"unsafe. None of the three models had a part in the training data. {overlap}")
     hand = rep.get("hand_check") or {}
     if hand.get("checked"):
         k = hand["wrong"]
@@ -946,6 +959,15 @@ def fresh_section(results, base, best, fresh_dir=None):
              f"{fmt(summ(best, key))} for ours."
              + (f" The intervals come from a paired bootstrap over the {rep['pairs']} scenes, as above."
                 if paired else ""))
+    if accc and all(raws):
+        def right(rows, au):
+            mine = [r for r in rows if r.get("dataset") == "extra" and r["id"].startswith("fresh_AU") == au]
+            return sum(bool(r.get("correct")) for r in mine) / len(mine) if mine else None
+        b, o = (right(raws[0], True), right(raws[0], False)), (right(raws[1], True), right(raws[1], False))
+        if None not in b + o:
+            close += (f" Over every condition and seed, the base model answers {pct(b[0])} of the questions from "
+                      f"Australian notices right and ours {pct(o[0])}; on the questions from the CPSC's notices it is "
+                      f"{pct(b[1])} and {pct(o[1])}.")
     return f"""## A fresh test set from 2026 recall notices
 
 {source}

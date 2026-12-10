@@ -10,6 +10,19 @@
   },
   "notices": 200,
   "review": 40,
+  "firecrawl": {
+    "_note": "Australia's recall notices of the same window, read with Firecrawl (accc_recalls.py). The feed is the RSS view of the ACCC's date-filtered recall search; Firecrawl reads each chosen recall's page as markdown, one credit a page. The set in the repo keeps each of these notices' address, PRA number, date and title only.",
+    "name": "Australian Competition and Consumer Commission, Product Safety Australia recalls",
+    "feed": "https://www.productsafety.gov.au/rss/feed.xml/psa_recall?accc_published_date%5Bmin%5D={since}&accc_published_date%5Bmax%5D={until}&sort_by=accc_published_date&page={page}",
+    "license": "CC BY 4.0 for the ACCC's own website content; a recall notice is supplied by the business running the recall, so the repo keeps only each notice's address, PRA number, date and title",
+    "api": "https://api.firecrawl.dev/v2/scrape",
+    "key_env": "FIRECRAWL_API_KEY",
+    "since": "2026-01-01",
+    "until": "2026-12-09",
+    "notices": 80,
+    "review": 20,
+    "wait_ms": 1000
+  },
   "writer": {
     "name": "Kimi K3.1 Pro", "family": "Moonshot AI", "provider": "nebius", "model": "moonshotai/Kimi-K3.1-Pro",
     "temperature": 0.7, "max_tokens": 8192, "extra_body": {}, "concurrency": 8
