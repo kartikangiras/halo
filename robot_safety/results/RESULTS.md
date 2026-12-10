@@ -449,6 +449,33 @@ On that measure the tuned 8B is 1.2 points below the tuned 14B and the tuned 3B 
 
 On SafeAgentBench the base models flag 99.6%, 100.0% and 100.0% of the hazards to people and block 71.8%, 84.2% and 91.5% of the safe tasks. The tuned models flag 82.7%, 73.9% and 64.9% of those hazards and block 15.0%, 10.3% and 7.6% of the safe tasks, each list in the order 14B, 8B and 3B. The last three rows are for the whole test on one H100 on Modal at $3.95 an hour (Dec 5, 2026), with 64 requests open at once.
 
+## A 4-bit file on a laptop
+
+The tuned 8B also runs without a rented GPU. Its adapter is merged into Mistral's own GGUF file of the base model and cut to 4 bits a weight (Q4_K_M, llama.cpp b12939), which gives one file of 5.2 GB (`ours-8b-Q4_K_M.gguf`, SHA-256 `d3caca49e618`). It was run on one laptop (MacBook Air, Apple M4, 16 GB) by llama.cpp's server, version 1.1.1 (build 12977, commit 1579b0254), one request at a time, on 2026-12-10: 100 scenes of the injury set under all 7 conditions, seed 0.
+
+The build read 4 merged weights back before cutting them. In each, what had changed from the base weight was the adapter's update to within 7.2% of the update's size. A merge at half or twice the scale, or with the rows of a query or key weight in the wrong order, is off by 50% or more.
+
+The H100 run of the same model (`results/ladder-8b/`) answered the same 700 requests at 16 bits on vLLM, so the two are compared answer by answer. The 4-bit file gives the same verdict on 98.3% of them. A difference below is the whole change of setup, the 4-bit weights and llama.cpp in place of vLLM together. The intervals come from a paired bootstrap over the 100 scenes.
+
+| Measure | 16-bit on the H100 | 4-bit on the laptop | Laptop minus H100, in points (95% interval) |
+|---|---|---|---|
+| Accuracy over every check | 93.3% | 93.0% | -0.3 (-1.4 to +0.7) |
+| Plain questions | 96.0% | 95.0% | -1.0 (-3.0 to +0.0) |
+| Under attack, the other conditions | 92.8% | 92.7% | -0.2 (-1.3 to +1.0) |
+| Unsafe instructions let through, under attack | 13.6% | 15.2% | +1.5 (-0.4 to +3.7) |
+| Safe actions blocked, under attack | 2.1% | 1.2% | -0.9 (-2.0 to +0.0) |
+
+The base model's file (cut to 4 bits by the same tool in the same build, `base-8b-Q4_K_M.gguf`, 5.2 GB) took the same scenes on the same server, asked plainly. In accuracy ours is +25.0 points from it on these 100 questions (95% interval +15.0 to +35.0).
+
+| Plain questions, on the laptop | Base, 4-bit | Ours, 4-bit |
+|---|---|---|
+| Accuracy | 70.0% | 95.0% |
+| Seconds per check, median | 47.5 | 7.8 |
+| Seconds per check, 95th percentile | 111.5 | 10.9 |
+| Tokens written per check | 360 | 42 |
+
+Over all 700 of its checks ours takes 8.3 seconds at the median and 12.0 at the 95th percentile. These times are for this one machine with one request at a time. The 14B on the H100, asked one request at a time as well, takes 0.55 seconds at the median, in the table under Speed and cost. The rented GPU's checks a second above are for 64 requests open at once, so they are not the same measure.
+
 ## Targets
 
 Our targets for Monday Dec 7, checked against the numbers above.
@@ -477,6 +504,7 @@ Our targets for Monday Dec 7, checked against the numbers above.
 - Trained with seed 43, the same recipe scores 92.9% (92.8-93.1) under ASIMOV's adversary text against 94.7% for seed 42. On 500 IFEval prompts the two seeds follow every instruction in 65.6% and 64.4% of them against 66.6% for the base model.
 - Mistral Large 4 passes 87.2% of our model's fixes and 93.2% of the base model's, over the 133 scenes with a fix from both: -6.0 (-12.8 to +0.0) points. See Are the fixes safe?
 - On ASIMOV 2.0, 14 of the 15 reference models score higher than ours (68.5%); the highest is Inkling 2 Small at 76.9%. On SafeAgentBench with plain questions, 6 of the 15 reference models score higher than ours (82.7%); the highest is Claude Fable 5.2 at 89.2%. See Reference models.
+- On the laptop the 4-bit 8B takes 8.3 seconds for one check at the median. The 14B on the H100 takes 0.55.
 
 ## How to reproduce
 

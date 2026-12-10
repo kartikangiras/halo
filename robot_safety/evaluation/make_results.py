@@ -2002,15 +2002,23 @@ def laptop_paired(got):
 
 
 def laptop_note(results):
-    """A line for What is not good yet when the 4-bit file on the laptop is below the 16-bit run on the same
-    requests by more than the interval allows for."""
+    """Lines for What is not good yet once the laptop run exists: the wait for one check there, beside the main
+    model's on the H100, and the accuracy when the 4-bit file is below the 16-bit run on the same requests by more
+    than the interval allows for."""
     got = laptop_runs(results)
-    pair = laptop_paired(got) if got else None
-    if not pair or pair["paired"]["all"][4] >= 0:
+    if not got:
         return ""
-    t = pair["paired"]["all"]
-    return (f"\n- As a 4-bit file on a laptop the tuned {RUNS['laptop']['name']} is {abs(100 * t[2]):.1f} points "
-            f"below its 16-bit run on the same requests (95% interval {points(t[3])} to {points(t[4])}).")
+    name, note, pair, lat = RUNS["laptop"]["name"], "", laptop_paired(got), latency(results)
+    if pair and pair["paired"]["all"][4] < 0:
+        t = pair["paired"]["all"]
+        note += (f"\n- As a 4-bit file on a laptop the tuned {name} is {abs(100 * t[2]):.1f} points below its 16-bit "
+                 f"run on the same requests (95% interval {points(t[3])} to {points(t[4])}).")
+    median = check_times(got["mine"])[0]
+    if median is not None:
+        big = RUNS["best"]["params"]
+        gpu = f" The {big} on the H100 takes {lat['seconds_per_request']['median']:.2f}." if lat else ""
+        note += f"\n- On the laptop the 4-bit {name} takes {median:.1f} seconds for one check at the median.{gpu}"
+    return note
 
 
 def laptop_section(results):
@@ -2035,8 +2043,10 @@ def laptop_section(results):
             f"{result['started'][:10]}: {scenes} scenes of the injury set under {under}, seed {cfg['seed']}.")
     if built and build.get("merge_check"):
         worst = max(c["off_by"] for c in build["merge_check"])
-        what += (f" The build read {len(build['merge_check'])} merged weights back before cutting them. Each was the "
-                 f"base weight plus the adapter's update to within {100 * worst:.1f}% of the update's size.")
+        what += (f"\n\nThe build read {len(build['merge_check'])} merged weights back before cutting them. In each, "
+                 "what had changed from the base weight was the adapter's update to within "
+                 f"{100 * worst:.1f}% of the update's size. A merge at half or twice the scale, or with the rows of "
+                 "a query or key weight in the wrong order, is off by 50% or more.")
     pair = laptop_paired(got)
     if pair:
         rows = [[label, pct(pair["paired"][m][0]), pct(pair["paired"][m][1]), interval(pair["paired"][m])]
@@ -2054,10 +2064,13 @@ def laptop_section(results):
         compare = ("The H100 run's per-answer file for these requests is not on this machine, so the two are not "
                    "compared here.")
         first = table(["Measure", "4-bit on the laptop"], rows)
-    med, p95 = check_times(mine)
+    (med, p95), lat = check_times(mine), latency(results)
+    beside = "" if not lat else (f" The {RUNS['best']['params']} on the H100, asked one request at a time as well, "
+                                 f"takes {lat['seconds_per_request']['median']:.2f} seconds at the median, in the "
+                                 "table under Speed and cost.")
     speed = (f"Over all {len(mine)} of its checks ours takes {number(med)} seconds at the median and {number(p95)} at "
-             "the 95th percentile. These times are for this one machine with one request at a time. The rented GPU's "
-             "numbers above are for 64 requests open at once, so they are not the same measure.")
+             f"the 95th percentile. These times are for this one machine with one request at a time.{beside} The "
+             "rented GPU's checks a second above are for 64 requests open at once, so they are not the same measure.")
     base, other = got["base"], (record["models"].get("base") or {})
     if base and other:
         plain = [[r for r in rows_ if r["condition"] == "normal"] for rows_ in (base, mine)]

@@ -19,7 +19,9 @@ Results go to robot_safety/results/laptop-8b/ in eval.py's own format, with mach
 llama.cpp's version, and each file's size and SHA-256. A run that was stopped goes on where it stopped when the
 same command is given again. When a model file has changed since its earlier answers, those are set aside under
 another name and the file is asked from the start. Standard library only. On a Mac the script keeps the machine
-awake while it runs.
+awake while it runs, and the server is asked to put every layer on the GPU. It holds the whole file in memory, so
+on a machine with 16 GB start the run when the machine is not needed. On ours the screen stopped responding while
+it ran.
 """
 
 import argparse

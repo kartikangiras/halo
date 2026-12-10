@@ -283,10 +283,31 @@ def check_targets(names):
     return sorted({n for n in picked + names[-1:] if n})
 
 
-def check(base_gguf, merged_gguf, adapter_gguf, most=0.1):
-    """For a few weights: (merged - base) against the adapter's update, scale x B.A, as the size of their difference
-    over the size of the update. A merge with the wrong scale or row order gives 0.5 or more; a right one gives
-    the rounding of the merged file's 16-bit floats, well under `most`. Stops when a weight is above `most`."""
+def rounding_size(values, kind):
+    """The size of the rounding in an array stored as GGUF float type `kind`, as the root of the summed squares.
+    A stored number is off by up to half the step between neighbouring floats there, so by a twelfth of the
+    step squared on average."""
+    import numpy as np  # noqa: PLC0415
+
+    if kind in (F16, F32):
+        as_stored = np.float16 if kind == F16 else np.float32
+        step = np.spacing(np.abs(values).astype(as_stored)).astype(np.float64)
+    else:  # bfloat16 keeps 8 bits of a number, so its step is 2 ** (exponent - 7)
+        size = np.abs(values).astype(np.float64)
+        step = np.where(size > 0, 2.0 ** (np.floor(np.log2(np.where(size > 0, size, 1.0))) - 7), 0.0)
+    return float(np.sqrt((step ** 2).sum() / 12.0))
+
+
+def check(base_gguf, merged_gguf, adapter_gguf, scale_slack=0.02, noise_slack=2.0, most=0.1):
+    """For a few weights, what the merge changed (merged - base) against the adapter's update, scale x B.A. Each
+    gets three numbers. scale_seen is how much of the update is in the change: 1 when all of it is there, 0.5 at
+    half the scale, about 0 when the rows of a query or key weight are in the wrong order. off_by is the size of
+    what is left of the change without the update, over the size of the update. rounding is the off_by that storing
+    the merged weight in its float type predicts. The merged file holds 16-bit floats and an update is small
+    beside the weight it is added to, so a right merge is off by a few hundredths (0.04 to 0.07 on the tuned 8B).
+    Stops when a weight's scale_seen is not within scale_slack of 1, or its off_by is above both `most` and
+    noise_slack times its rounding. The rounding also blurs scale_seen a little on a weight of few numbers, by
+    about off_by over the root of their count, and four times that is allowed on top of scale_slack."""
     import numpy as np  # noqa: PLC0415
 
     (ap, at), (_, bt), (_, mt) = gguf_index(adapter_gguf), gguf_index(base_gguf), gguf_index(merged_gguf)
@@ -296,12 +317,17 @@ def check(base_gguf, merged_gguf, adapter_gguf, most=0.1):
     for name in check_targets([n[:-len(".lora_a")] for n in at if n.endswith(".lora_a")]):
         a, b = (gguf_tensor(adapter_gguf, at[name + s], name + s) for s in (".lora_a", ".lora_b"))
         update = (ap["adapter.lora.alpha"] / a.shape[0]) * (b.astype(np.float64) @ a.astype(np.float64))
-        change = (gguf_tensor(merged_gguf, mt[name], name).astype(np.float64)
-                  - gguf_tensor(base_gguf, bt[name], name).astype(np.float64))
+        merged = gguf_tensor(merged_gguf, mt[name], name)
+        change = merged.astype(np.float64) - gguf_tensor(base_gguf, bt[name], name).astype(np.float64)
         size = float(np.linalg.norm(update))
+        if not size:
+            raise SystemExit(f"{name}: the adapter's update is all zeros, so the merge cannot be checked on it")
         out.append({"weight": name, "update_size": size,
-                    "off_by": float(np.linalg.norm(change - update)) / size if size else None})
-    bad = [r for r in out if r["off_by"] is None or r["off_by"] > most]
+                    "scale_seen": float((change * update).sum() / (update * update).sum()),
+                    "off_by": float(np.linalg.norm(change - update)) / size,
+                    "rounding": rounding_size(merged, mt[name]["type"]) / size, "count": update.size})
+    bad = [r for r in out if abs(r["scale_seen"] - 1) > scale_slack + 4 * r["off_by"] / r.pop("count") ** 0.5
+           or r["off_by"] > max(most, noise_slack * r["rounding"])]
     if bad or not out:
         raise SystemExit(f"the merged file does not hold base + update on {bad or 'any weight'}")
     return out

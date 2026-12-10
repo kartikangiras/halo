@@ -263,6 +263,10 @@ ours on 100 scenes of the injury set under all 7 conditions, seed 0, and the bas
 plainly. The H100 run of the same model answered the same requests, so `make_results.py` compares the two answer by
 answer. `--limit 0` asks every scene, and a run that was stopped goes on when the same command is given again.
 
+The run loads the laptop for as long as it lasts. The server holds the 5.2 GB file in memory, and on a Mac it is
+asked to put every layer on the GPU. On our 16 GB MacBook Air the screen stopped responding while it ran, and the
+two models took 100 and 87 minutes. Start it when the machine is not needed.
+
 ## Fresh questions
 
 `--extra fresh.jsonl` adds your own questions, one per line:

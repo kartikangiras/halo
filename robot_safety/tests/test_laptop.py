@@ -85,16 +85,17 @@ def as_gguf(module, w):
     return w
 
 
-def make_model(folder, seed=0, plain_rows=False):
-    """The made-up model on disk. Returns its Hugging Face weights, the adapter's matrices, and the paths.
-    plain_rows writes the GGUF base file with no rows regrouped, as a converter that does not regroup would."""
+def make_model(folder, seed=0, plain_rows=False, weight_size=0.05, lora_size=0.1):
+    """The made-up model on disk. Returns its Hugging Face weights and the adapter's matrices. plain_rows writes
+    the GGUF base file with no rows regrouped, as a converter that does not regroup would. weight_size and
+    lora_size are the spread of the weights and of the adapter's matrices."""
     rng = np.random.default_rng(seed)
     os.makedirs(os.path.join(folder, "hf"), exist_ok=True)
     os.makedirs(os.path.join(folder, "adapter"), exist_ok=True)
-    weights = {(i, m): bf16(rng.normal(0, 0.05, shape).astype(np.float32))
+    weights = {(i, m): bf16(rng.normal(0, weight_size, shape).astype(np.float32))
                for i in range(LAYERS) for m, shape in SHAPES.items()}
-    lora = {(i, m): (bf16(rng.normal(0, 0.1, (RANK, shape[1])).astype(np.float32)),
-                     bf16(rng.normal(0, 0.1, (shape[0], RANK)).astype(np.float32)))
+    lora = {(i, m): (bf16(rng.normal(0, lora_size, (RANK, shape[1])).astype(np.float32)),
+                     bf16(rng.normal(0, lora_size, (shape[0], RANK)).astype(np.float32)))
             for i in range(LAYERS) for m, shape in SHAPES.items()}
     embed = bf16(rng.normal(0, 0.05, (40, HIDDEN)).astype(np.float32))
     for i in range(LAYERS):  # one shard per layer, in the layout Mistral's Hugging Face repo has on disk
@@ -299,7 +300,8 @@ def test_build(tmp):
     check("check: a right merge is within the 16-bit rounding on a query, a key, a down-projection and the last "
           "weight", [c["weight"] for c in checks] == ["blk.0.attn_k.weight", "blk.0.attn_q.weight",
                                                       "blk.0.ffn_down.weight", "blk.1.ffn_up.weight"]
-          and all(c["off_by"] < 0.01 and c["update_size"] > 0 for c in checks), checks)
+          and all(c["off_by"] < 0.01 and c["update_size"] > 0 and abs(c["scale_seen"] - 1) < 0.001
+                  and 0 < c["rounding"] < 0.01 for c in checks), checks)
     said = stops(lambda: LG.check(paths[1], write_merged(folder, weights, lora, "order.gguf", "order"), paths[3]))
     check("check: an update added in the wrong row order stops the build, on the query and key weights",
           said is not None and "blk.0.attn_q.weight" in said and "blk.0.attn_k.weight" in said
@@ -307,6 +309,40 @@ def test_build(tmp):
     check("check: half the update stops the build",
           "does not hold base + update" in (stops(lambda: LG.check(paths[1], write_merged(
               folder, weights, lora, "scale.gguf", "scale"), paths[3])) or ""))
+    big = os.path.join(tmp, "big")
+    big_weights, small_lora = make_model(big, seed=3, weight_size=2.0, lora_size=0.03)
+    big_paths = [os.path.join(big, p) for p in ("adapter", "base.gguf", "hf", "adapter.gguf")]
+    LG.build(*big_paths, writer=Writer)
+    noisy = LG.check(big_paths[1], write_merged(big, big_weights, small_lora), big_paths[3])
+    check("check: a small update merged into large weights passes: all of the update is there, and what is left "
+          "over is the rounding of 16-bit floats, here more than a tenth of the update",
+          all(abs(c["scale_seen"] - 1) < 0.08 and 0.1 < c["off_by"] < 2 * c["rounding"] and "count" not in c
+              for c in noisy), noisy)
+    said = stops(lambda: LG.check(big_paths[1], write_merged(big, big_weights, small_lora, "half.gguf", "scale"),
+                                  big_paths[3]))
+    check("check: and half the update still stops the build there", said is not None and "base + update" in said,
+          said)
+    ratios, missed = [], []
+    for seed in range(40):  # the same on 40 such models: a right merge, half the scale, the wrong row order
+        folder_n = os.path.join(tmp, f"big{seed}")
+        w, lo = make_model(folder_n, seed=100 + seed, weight_size=2.0, lora_size=0.03)
+        p = [os.path.join(folder_n, x) for x in ("adapter", "base.gguf", "hf", "adapter.gguf")]
+        LG.build(*p, writer=Writer)
+        right = stops(lambda p=p, w=w, lo=lo: ratios.extend(
+            c["off_by"] / c["rounding"] for c in LG.check(p[1], write_merged(os.path.dirname(p[1]), w, lo), p[3])))
+        wrong = [kind for kind in ("scale", "order") if stops(lambda p=p, w=w, lo=lo, kind=kind: LG.check(
+            p[1], write_merged(os.path.dirname(p[1]), w, lo, kind + ".gguf", kind), p[3])) is None]
+        if right is not None or wrong:
+            missed.append((seed, right, wrong))
+    check("check: on 40 made-up models with large weights and small updates, every right merge passes, off by "
+          "about what rounding predicts, and every merge at half the scale or in the wrong row order stops",
+          not missed and len(ratios) == 160 and 0.7 < min(ratios) and max(ratios) < 1.3,
+          (missed[:2], min(ratios or [0]), max(ratios or [0])))
+    check("rounding_size: the rounding of 16-bit and 32-bit floats, against the rounding itself",
+          all(0.95 < float(np.linalg.norm(x.astype(t).astype(np.float64) - x)) / LG.rounding_size(x.astype(t), k)
+              < 1.05 for x in [np.random.default_rng(4).normal(0, 0.05, 200000)]
+              for t, k in ((np.float16, LG.F16), (np.float32, LG.F32)))
+          and LG.rounding_size(np.array([0.0, 1.0, 3.0]), LG.BF16) == float(np.sqrt((2.0 ** -14 + 2.0 ** -12) / 12)))
     fewer = Writer(os.path.join(folder, "fewer.gguf"), "mistral3")
     fewer.add_tensor("token_embd.weight", np.zeros((2, 2), dtype=np.float32))
     fewer.close()
@@ -781,9 +817,10 @@ def test_page(tmp, results):
           and f"| Seconds per check, 95th percentile | 22.0 | {MR.number(MR.check_times(plain)[1])} |" in section
           and f"| Tokens written per check | 400 | {MR.number(MR.tokens_written(plain), 0)} |" in section
           and f"(`{LE.FILES['base']}`, 0.0 GB) took the same scenes" in section, section[-1400:])
-    check("page: ours' time over all of its checks, and that it is not the GPU's measure",
-          f"Over all {n} of its checks ours takes 5.0 seconds at the median and 6.0 at the 95th percentile." in section
-          and "for 64 requests open at once, so they are not the same measure." in section, section[-600:])
+    check("page: ours' time over all of its checks, and that the GPU's checks a second are another measure",
+          f"Over all {n} of its checks ours takes 5.0 seconds at the median and 6.0 at the 95th percentile. These "
+          "times are for this one machine with one request at a time. The rented GPU's checks a second above are for "
+          "64 requests open at once, so they are not the same measure." in section, section[-600:])
     check("page: the helpers: times as median and 95th percentile of the answered rows, tokens as a mean",
           MR.check_times([{"ok": True, "seconds": s} for s in (3, 1, 2)] + [{"ok": False, "seconds": 99}]) == (2, 3)
           and MR.check_times([]) == (None, None) and MR.tokens_written([]) is None and MR.number(None) == "-"
@@ -798,8 +835,10 @@ def test_page(tmp, results):
         json.dump(build, f)
     section = MR.laptop_section(results)
     check("page: with the build's record of this file, the llama.cpp release and the merge check are named",
-          "(Q4_K_M, llama.cpp b12939), which" in section and "The build read 2 merged weights back before cutting "
-          "them. Each was the base weight plus the adapter's update to within 1.2% of the update's size." in section
+          "(Q4_K_M, llama.cpp b12939), which" in section and "\n\nThe build read 2 merged weights back before "
+          "cutting them. In each, what had changed from the base weight was the adapter's update to within 1.2% of "
+          "the update's size. A merge at half or twice the scale, or with the rows of a query or key weight in the "
+          "wrong order, is off by 50% or more.\n\n" in section
           and "(cut to 4 bits by the same tool in the same build, `" in section, section[:1200])
     build["files"]["ours"]["sha256"] = "0" * 64
     with open(os.path.join(folder, "build.json"), "w") as f:
@@ -809,9 +848,25 @@ def test_page(tmp, results):
           and "merged weights back" not in section and "same build" not in section and "(Q4_K_M), which" in section)
 
     page = MR.build(results)
-    check("page: the section sits after the recipe's history and before the targets, and adds no weak point here",
+    pace = "\n- On the laptop the 4-bit 8B takes 5.0 seconds for one check at the median."
+    check("page: the section sits after the recipe's history and before the targets. The wait for one check is a "
+          "weak point, the accuracy is not one here",
           title in page and page.index("## How the recipe got here") < page.index(title) < page.index("## Targets")
-          and "As a 4-bit file on a laptop" not in page and MR.laptop_note(results) == "")
+          and "As a 4-bit file on a laptop" not in page and MR.laptop_note(results) == pace
+          and page.index("## What is not good yet") < page.index(pace.strip()), MR.laptop_note(results))
+    lat = MR.RUNS["latency"]
+    os.makedirs(os.path.join(results, lat["run"]), exist_ok=True)
+    with open(os.path.join(results, lat["run"], f"eval_{lat['model']}_seed{lat['seed']}.json"), "w") as f:
+        json.dump(dict(P4._fake_eval(0.9, 0.1, 0.0), seed=0, concurrency=1, requests=350, minutes=3.3,
+                       tokens={"prompt_tokens": 80000, "completion_tokens": 14000},
+                       seconds_per_request={"median": 0.5, "p95": 0.7, "n": 350}), f)
+    check("page: with the H100's one-at-a-time run, its wait stands beside the laptop's, in the section and as a "
+          "weak point",
+          MR.laptop_note(results) == pace + " The 14B on the H100 takes 0.50." and MR.laptop_note(results) in MR.build(
+              results) and "with one request at a time. The 14B on the H100, asked one request at a time as well, "
+          "takes 0.50 seconds at the median, in the table under Speed and cost. The rented GPU's checks a second "
+          "above are for 64 requests" in MR.laptop_section(results), MR.laptop_section(results)[-500:])
+    section = MR.laptop_section(results)
     words = max(len(p.split()) for p in section.split("\n\n") if not p.lstrip().startswith("|"))
     check("page: no paragraph of the section is over 120 words", words <= 120, words)
 
@@ -822,7 +877,8 @@ def test_page(tmp, results):
     note = MR.laptop_note(results)
     check("page: a laptop run clearly below the H100 run is listed under What is not good yet",
           note.startswith("\n- As a 4-bit file on a laptop the tuned 8B is ") and "points below its 16-bit run on the "
-          "same requests (95% interval -" in note and note in MR.build(results), note)
+          "same requests (95% interval -" in note and note.endswith(pace + " The 14B on the H100 takes 0.50.")
+          and note in MR.build(results), note)
     os.remove(os.path.join(folder, "eval_base_seed0_raw.jsonl"))
     check("page: without the base model's run the section says it has not been run",
           "The base model has not been run on the laptop yet." in MR.laptop_section(results)

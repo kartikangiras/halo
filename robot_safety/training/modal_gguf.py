@@ -130,7 +130,8 @@ def make(adapter_dir, base16, hf_dir, work, size, quant=QUANT, smoke=0, bin_dir=
         return {"error": f"llama-export-lora merged {count.group(1) if count else 'an unknown number of'} weights "
                          f"and the adapter has {made['weights']}.", "commands": commands}
     checks = lora_gguf.check(str(merged_into), str(merged), str(adapter))
-    print("Merge check: " + ", ".join(f"{c['weight']} off by {c['off_by']:.4f}" for c in checks), flush=True)
+    print("Merge check: " + ", ".join(f"{c['weight']} holds {c['scale_seen']:.3f} of its update, off by "
+                                      f"{c['off_by']:.3f} (rounding {c['rounding']:.3f})" for c in checks), flush=True)
 
     for src, key in ((merged, "ours"), (base16, "base")):  # both cut the same way
         code, text = tool("llama-quantize", src, made_in / names[key], quant, threads)
