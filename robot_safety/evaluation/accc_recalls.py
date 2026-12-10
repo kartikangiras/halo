@@ -189,6 +189,7 @@ def clean(line):
     line = re.sub(r"<[^>]+>", " ", line).replace("\\", "")
     line = re.sub(r"^\s*(?:#{1,6}|>|[-*+•]|\d+[.)])\s+", "", line)
     line = re.sub(r"(\*{1,3}|_{2,3})(\S(?:.*?\S)?)\1", r"\2", line)
+    line = re.sub(r"(?<![\w*])_(?=\S)(.+?)(?<=\S)_(?![\w*])", r"\1", line)  # _italics_, not snake_case
     return " ".join(line.split())
 
 
@@ -255,8 +256,8 @@ def parse_page(markdown, url, title="", day=""):
     pra = re.search(r"\b(20\d\d)/(\d{3,6})\b", " ".join(parts.get("pra", [])) or text)
     day = day_of(" ".join(parts.get("published", []))) or day
     hazard, reason, description = (prose(parts.get(k, [])) for k in ("hazard", "reason", "description"))
-    remedy = " ".join(s for s in parts.get("remedy", [])
-                      if not re.match(r"(?i)contact\b", s) and not re.search(r"@|https?://|www\.|\bcall\b", s, re.I))
+    remedy = " ".join(s for s in parts.get("remedy", []) if not re.match(r"(?i)(?:contact|for more information)\b", s)
+                      and not re.search(r"@|https?://|www\.|\bcall\b", s, re.I))
     title = " ".join(re.sub(r"\s*\|\s*ACCC Product Safety\s*$", "", title or "").split())
     if not title:
         title = next((clean(s) for s in (markdown or "").splitlines() if s.lstrip().startswith("# ")), "")

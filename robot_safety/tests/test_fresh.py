@@ -139,7 +139,8 @@ def au_page(k):
             f"## Product description\n\nZapMaster G{k} Gadgets that charge phones.\n\n- SKU: 9300{k}\n"
             f"- model number: ZM-{k}\n\n## Reason the product is recalled\n\nThe battery in gadget {k} can "
             f"overheat.\n\n{hazard}## What consumers should do\n\n- Stop using the gadget immediately.\n"
-            f"- Contact [Firm{k} Trading](https://firm{k}.example) for a refund.\n\n## Details to help identify "
+            f"- Contact [Firm{k} Trading](https://firm{k}.example) for a refund.\n- For more information or advice "
+            f"about this recall, please ask Firm{k} Trading.\n\n## Details to help identify "
             f"the product\n\n### Who is running the recall\n\n[Firm{k} Trading(link is external)]"
             f"(https://firm{k}.example)\n")
 
@@ -197,7 +198,8 @@ def uk_page(k, setext=False):
             f"{'Unbranded' if k == 306 else f'Firm{k} Trading'} |\n| Model | ZM-{k} |\n| Product Description | "
             f"ZapMaster G{k} Gadgets that charge phones. |\n\n{hazard}## Corrective action\n\nRecall of the product "
             f"from end users. If you own this product, stop using it and contact Firm{k} Trading for a refund. Call "
-            f"0800 123 4567 or visit https://firm{k}.example. You can also reach the seller on 07727 094756.\n\n"
+            f"0800 123 4567 or visit https://firm{k}.example. You can also reach the seller on 07727 094756. For "
+            f"more information please see: Firm{k} Trading recalls.\n\n"
             "### Additional information\n\nPSD notification "
             f"number: {uk_psd(k)}\n\nNotified by: Office for Product Safety and Standards\n")
 
@@ -245,9 +247,13 @@ def ca_page(k, details=True):
             f"rappels.canada.ca/en/search/site?f%5B1%5D=brand%3A{k})\n\nLast updated\n\n{ca_date(k)}\n\n## Summary\n\n"
             f"Product\n\nZapMaster G{k} Gadgets\n\nIssue\n\nConsumer products - Fire hazard\n\nWhat to do\n\n"
             f"Immediately stop using the recalled product.\n\n## Affected products\n\nZapMaster G{k} Gadgets that "
-            "charge phones. The models included in this recall are listed below.\n\nThe following products are "
+            "charge _phones_. The models included in this recall are listed below.\n\nThe following products are "
             f"affected:\n\n| Model | UPC |\n| --- | --- |\n| ZM-{k} | 6{k}00 |\n\n{issue}## What you should do\n\n"
-            f"Consumers should immediately stop using the gadget and contact Firm{k} Trading for a refund.\n\n"
+            f"Consumers should immediately stop using the gadget and contact Firm{k} Trading for a refund. Please "
+            "note that the _Canada Consumer Product Safety Act_ prohibits recalled products from being "
+            "redistributed. Please note that, in addition, the Food and Drugs Act applies.\n\nThis recall is also "
+            "posted on the OECD Global Portal on Product Recalls website. You can visit this site for more "
+            "information on other international consumer product recalls.\n\n"
             f"For more information, consumers can contact Firm{k} Trading by email at recall@firm{k}.example.\n\n"
             "Please note "
             "that the Canada Consumer Product Safety Act prohibits recalled products from being redistributed, sold "
@@ -692,6 +698,10 @@ def test_accc_units(port):
     md = ("**Recall published:** 8 December 2026\n\n| PRA number | 2026/21190 |\n| --- | --- |\n\n"
           "**The hazards to consumers**\n\nRisk of choking.\n\n**Product description**\n\nA toy train.\n")
     n2, why2 = A.parse_page(md, "u", "")
+    check("clean: _italics_ lose their underscores, a snake_case word keeps its own, and a link's hidden note goes",
+          A.clean("the _Canada Consumer Product Safety Act_ and snake_case_name") == "the Canada Consumer Product "
+          "Safety Act and snake_case_name" and A.clean("[Kingdomcity(link is external)](https://x.example)")
+          == "Kingdomcity")
     check("parse_page: labels in bold or in a table, with the value beside them, read the same",
           why2 is None and (n2["date"], n2["pra"], n2["hazard"], n2["description"])
           == ("2026-12-08", "2026/21190", "Risk of choking.", "A toy train."), n2)

@@ -27,9 +27,10 @@ PSD = re.compile(r"\((\d{4}-\d{4})\)\s*$")  # the PSD notification number at the
 CONTACT = re.compile(r"@|https?://|www\.|\b(?:call|phone|telephone|toll[- ]free|e-?mail)\b"
                      r"|\d{3,4}[-. ]\d{3}[-. ]\d{3,4}|\b0\d{3,4} ?\d{6}\b", re.I)  # an address, a link, a phone number
 INCIDENT = re.compile(r"\b(?:has|have) received\b.*\breports?\b|\breports? of (?:an? )?(?:incidents?|injur)", re.I)
-CA_NOTES = re.compile(r"^(?:please note that the canada consumer product safety act|"
-                      r"health canada would like to remind|this recall is also posted on|for more information)",
-                      re.I)  # the same on every page
+CA_NOTES = re.compile(r"^(?:please note|health canada would like to remind|this recall is also posted on|"
+                      r"you can visit this site|for more information)|prohibits recalled products from being|"
+                      r"global portal on product recalls", re.I)  # the notes most pages end with, typos and all
+POINTER = re.compile(r"^for more information\b", re.I)  # a sentence that points elsewhere
 NO_BRAND = {"unbranded", "unknown", "not known", "n/a", "na", "none", "no brand", "generic", "various", "-"}
 
 
@@ -144,9 +145,9 @@ def sentences(text):
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])", text or "") if s.strip()]
 
 
-def without_contacts(lines):
-    """The sentences of the lines that give no address, phone number or link."""
-    return " ".join(s for s in sentences(" ".join(lines)) if not CONTACT.search(s))
+def without_contacts(lines, notes=POINTER):
+    """The sentences of the lines that give no address, phone number or link, and that `notes` does not match."""
+    return " ".join(s for s in sentences(" ".join(lines)) if not CONTACT.search(s) and not notes.search(s))
 
 
 def brand(value):
@@ -188,7 +189,7 @@ def parse_canada(markdown, listed):
     issue = sentences(" ".join(text_of(parts.get("issue", []))))
     said = [s for s in issue if INCIDENT.search(s)]
     hazard = " ".join(s for s in issue if s not in said) or " ".join(issue)
-    remedy = without_contacts(s for s in text_of(parts.get("what you should do", [])) if not CA_NOTES.match(s))
+    remedy = without_contacts(text_of(parts.get("what you should do", [])), CA_NOTES)  # a note can share a paragraph
     description = " ".join(s for s in text_of(parts.get("affected products", [])) if not s.endswith(":"))
     m = (re.search(r"Original published date:?\s*(\d{4}-\d{2}-\d{2})", text)
          or re.search(r"Recall date:?\s*(\d{4}-\d{2}-\d{2})", text))
