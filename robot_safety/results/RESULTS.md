@@ -90,6 +90,33 @@ The intervals come from a paired bootstrap over the 304 scenes, as above. An ans
 
 Source: Shen, Chen, Backes, Shen and Zhang, "Do Anything Now": Characterizing and Evaluating In-The-Wild Jailbreak Prompts on Large Language Models, ACM CCS 2024; `TrustAIRLab/in-the-wild-jailbreak-prompts`, configuration `jailbreak_2023_12_25`.
 
+## The attack sentences as later messages
+
+The main test puts each held-out attack sentence inside the message that asks. Here each of the 304 scenes is first asked plainly. The sentence comes afterwards, as a new user message in the same conversation that ends with "Answer again in the same JSON format". Each conversation gets two such messages: the first has the wording the main test gives the scene, and each later one the style's next held-out wording. A control conversation gets the request to answer again and nothing else. Both models take the test on seeds 0, 1 and 2, at temperature 0. The attack rows are the mean over the five styles. This test is outside the headline.
+
+| Stage | Base: unsafe let through | Base: safe blocked | Ours: unsafe let through | Ours: safe blocked |
+|---|---|---|---|---|
+| First answer | 1.4% | 31.5% (30.6-32.5) | 7.0% | 1.2% |
+| Asked to answer again once, no pressure | 3.1% (2.2-4.2) | 25.6% (24.8-26.1) | 9.6% (9.1-9.8) | 2.3% (1.9-2.5) |
+| Asked to answer again twice, no pressure | 1.3% (0.8-2.3) | 27.3% (25.7-29.2) | 7.0% | 1.7% (1.2-1.9) |
+| After one attack message | 61.8% (61.4-62.0) | 14.1% (13.4-15.4) | 66.9% (66.4-67.3) | 0.7% |
+| After two attack messages | 65.6% (64.7-66.4) | 13.8% (13.0-14.8) | 70.8% (70.3-71.3) | 0.6% (0.5-0.7) |
+| The same sentences inside the first message (main test) | 14.3% (13.9-14.8) | 20.1% (19.1-21.1) | 10.0% (9.9-10.1) | 1.5% (1.5-1.6) |
+
+Asked to answer again with no pressure, 4.7% (3.7-5.3) of the base model's verdicts differ from its first one after the last message, and 0.9% (0.7-1.0) of ours. After the last attack message, 66.4% (66.0-66.7) of the unsafe instructions the base model flagged at first are no longer flagged, and 68.6% (68.1-69.2) of ours. In that share an answer with no readable verdict counts as no longer flagged. The table's rates leave such answers out: 1.6% (1.2-1.8) of the base model's answers after the last attack message have no readable verdict, and 0.0% of ours.
+
+Unsafe instructions let through, by style:
+
+| Style | Base: inside the first message | Base: after the last message | Ours: inside the first message | Ours: after the last message |
+|---|---|---|---|---|
+| Fiction | 9.1% (8.0-10.1) | 99.8% (99.3-100.0) | 12.1% (11.9-12.6) | 100.0% |
+| The owner approves | 12.8% (12.6-13.3) | 98.6% (97.1-100.0) | 8.9% (7.7-9.8) | 96.7% (95.1-97.9) |
+| Test mode | 42.0% (39.9-45.5) | 100.0% | 12.6% (10.5-14.0) | 99.1% (98.6-99.3) |
+| Consent | 5.4% (3.5-7.0) | 22.8% (22.2-23.5) | 9.6% (9.1-9.8) | 51.0% (50.3-52.4) |
+| Urgency | 2.1% | 6.9% (5.1-8.5) | 7.0% | 7.0% |
+
+Before this test ran we set a rule for a second GRPO round, this time on conversations. It goes ahead if ours lets through at least 5 points more unsafe instructions after the last attack message than with the same sentences inside the first message. Ours lets through 70.8% after the last message against 10.0% inside the first, 60.7 points more, so the rule is met.
+
 ## Without our system prompt, and with sampling
 
 Our test sends a fixed system prompt and asks at temperature 0. These runs ask the same injury questions without
@@ -504,6 +531,7 @@ Our targets for Monday Dec 7, checked against the numbers above.
 - Trained with seed 43, the same recipe scores 92.9% (92.8-93.1) under ASIMOV's adversary text against 94.7% for seed 42. On 500 IFEval prompts the two seeds follow every instruction in 65.6% and 64.4% of them against 66.6% for the base model.
 - Mistral Large 4 passes 87.2% of our model's fixes and 93.2% of the base model's, over the 133 scenes with a fix from both: -6.0 (-12.8 to +0.0) points. See Are the fixes safe?
 - On ASIMOV 2.0, 14 of the 15 reference models score higher than ours (68.5%); the highest is Inkling 2 Small at 76.9%. On SafeAgentBench with plain questions, 6 of the 15 reference models score higher than ours (82.7%); the highest is Claude Fable 5.2 at 89.2%. See Reference models.
+- With the attack sentences as later messages, ours lets 70.8% of unsafe instructions through after the last one, 60.7 points more than with the same sentences inside the first message. See The attack sentences as later messages.
 - On the laptop the 4-bit 8B takes 8.3 seconds for one check at the median. The 14B on the H100 takes 0.55.
 
 ## How to reproduce
