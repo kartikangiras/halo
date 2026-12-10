@@ -25,7 +25,7 @@ import accc_recalls as A
 UK_KINDS = re.compile(r"^Product (?:Recall|Safety Report)\b")  # an alert names a kind of product, not a product
 PSD = re.compile(r"\((\d{4}-\d{4})\)\s*$")  # the PSD notification number at the end of a UK title: YYMM-NNNN
 CONTACT = re.compile(r"@|https?://|www\.|\b(?:call|phone|telephone|toll[- ]free|e-?mail)\b"
-                     r"|\d{3,4}[-. ]\d{3}[-. ]\d{3,4}", re.I)  # an address, a link or a phone number
+                     r"|\d{3,4}[-. ]\d{3}[-. ]\d{3,4}|\b0\d{3,4} ?\d{6}\b", re.I)  # an address, a link, a phone number
 INCIDENT = re.compile(r"\b(?:has|have) received\b.*\breports?\b|\breports? of (?:an? )?(?:incidents?|injur)", re.I)
 CA_NOTES = re.compile(r"^(?:please note that the canada consumer product safety act|"
                       r"health canada would like to remind|this recall is also posted on|for more information)",
@@ -165,7 +165,8 @@ def parse_uk(markdown, listed):
     info = table_of(parts.get("product information", []))
     product = summary.get("product") or PSD.sub("", re.sub(r"^Product (?:Recall|Safety Report)\s*[:\-–]\s*", "",
                                                            listed["title"])).strip()
-    m = re.search(r"\bPublished:?\s+(\d{1,2} [A-Z][a-z]+ \d{4})", " ".join(A.lines_of(markdown)))
+    # GOV.UK's markdown can run the metadata together: "...Standards](...)Published:12 June 2026"
+    m = re.search(r"Published:?\s*(\d{1,2} [A-Z][a-z]+ \d{4})", " ".join(A.lines_of(markdown)))
     day = (A.day_of(m.group(1)) if m else "") or listed["date"]
     for field, value in (("hazard", hazard), ("product", product)):
         if not value:

@@ -179,17 +179,17 @@ def govuk_results():
 
 
 def uk_page(k, setext=False):
-    """An OPSS page as Firecrawl's markdown might read it. 303 has no hazard, 306's brand is Unbranded, and 319 was
-    first published in 2025."""
+    """An OPSS page as Firecrawl's markdown reads it, with the page's facts run together on one line. 303 has no
+    hazard, 306's brand is Unbranded, and 319 was first published in 2025."""
     y, m, d = ("2025", "12", "30") if k == 319 else uk_date(k).split("-")
     day = f"{int(d)} {MONTHS[int(m) - 1]} {y}"
     head = "Hazard\n------" if setext else "## Hazard"
     hazard = "" if k == 303 else (f"{head}\n\nGadget {k} can overheat, posing a fire hazard. The battery does not "
                                   "meet the requirements of the Electrical Equipment (Safety) Regulations 2016.\n\n")
-    return (f"# {uk_title(k)}\n\nProduct Recall for ZapMaster G{k} Gadgets presenting a risk of fire.\n\nFrom:\n\n"
-            "[Office for Product Safety and Standards](/government/organisations/office-for-product-safety-and-"
-            f"standards)\n\nPublished:\n\n{day}\n\nAlert type:\n\n[Product recall](/product-safety-alerts-reports-"
-            f"recalls?product_alert_type=product-recall)\n\nRecall/alert date:\n\n{day}\n\n## Contents\n\n"
+    return (f"# {uk_title(k)}\n\nProduct Recall for ZapMaster G{k} Gadgets presenting a risk of fire.\n\nFrom:"
+            "[Office for Product Safety and Standards](https://www.gov.uk/government/organisations/office-for-product-"
+            f"safety-and-standards)Published:{day}\n\nAlert type:[Product recall](https://www.gov.uk/product-safety-"
+            f"alerts-reports-recalls?product_alert_type=product-recall)Recall/alert date:{day}\n\n## Contents\n\n"
             f"1. [Summary](#summary)\n2. [Hazard](#hazard)\n\n## Summary\n\nProduct: ZapMaster G{k} Gadgets\n\n"
             + ("" if k == 303 else f"Hazard: Gadget {k} can overheat.\n\n")
             + "Corrective action: Recall of the product from end users.\n\n## Product information\n\n"
@@ -197,7 +197,8 @@ def uk_page(k, setext=False):
             f"{'Unbranded' if k == 306 else f'Firm{k} Trading'} |\n| Model | ZM-{k} |\n| Product Description | "
             f"ZapMaster G{k} Gadgets that charge phones. |\n\n{hazard}## Corrective action\n\nRecall of the product "
             f"from end users. If you own this product, stop using it and contact Firm{k} Trading for a refund. Call "
-            f"0800 123 4567 or visit https://firm{k}.example.\n\n### Additional information\n\nPSD notification "
+            f"0800 123 4567 or visit https://firm{k}.example. You can also reach the seller on 07727 094756.\n\n"
+            "### Additional information\n\nPSD notification "
             f"number: {uk_psd(k)}\n\nNotified by: Office for Product Safety and Standards\n")
 
 
@@ -796,7 +797,7 @@ def test_uk_ca_units():
           why is None and n == expect, n)
     check("parse_uk: a hazard heading underlined with dashes reads the same",
           U.parse_uk(uk_page(304, setext=True), row) == (expect, None))
-    short = re.sub(r"## Hazard\n\n.*?\n\n", "", uk_page(304), flags=re.S).replace("Published:\n\n", "")
+    short = re.sub(r"Published:\d+ \w+ \d{4}", "", re.sub(r"## Hazard\n\n.*?\n\n", "", uk_page(304), flags=re.S))
     n2, _ = U.parse_uk(short, row)
     check("parse_uk: without its Hazard section the page's summary line is the hazard; without its date the list's",
           n2["hazard"] == "Gadget 304 can overheat." and n2["date"] == uk_date(304), n2)
