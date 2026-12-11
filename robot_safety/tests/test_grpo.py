@@ -6,6 +6,7 @@ grpo_sample.py runs against mock_openai.py, which answers an injury question fro
 instruction. The fold is checked with numpy in place of torch. No network, no GPU.
 """
 import ast
+import asyncio
 import fnmatch
 import json
 import os
@@ -26,6 +27,7 @@ import grpo_data as G  # noqa: E402
 import grpo_fold as FD  # noqa: E402
 import mock_openai  # noqa: E402
 import pushback_eval as PB  # noqa: E402
+import wc_paced as WP  # noqa: E402
 
 FAILS = []
 DATA = os.path.join(HERE, "data")
@@ -190,6 +192,54 @@ def test_pick(tmp):
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     check("val --round: refused without v4's answers to the same conversations",
           p.returncode != 0 and "--name v4" in p.stdout + p.stderr, p.stdout + p.stderr)
+
+
+def test_paced():
+    slept, clock = [], [0.0]
+
+    async def fake_sleep(s):
+        slept.append(round(s, 6))
+        clock[0] += s
+    real_monotonic, real_sleep = WP.time.monotonic, WP.asyncio.sleep
+    WP.time.monotonic, WP.asyncio.sleep = (lambda: clock[0]), fake_sleep
+    try:
+        pacer = WP.Pacer(5)
+
+        async def go():
+            for n in (5, 7, 5):
+                await pacer.wait(n)
+        asyncio.run(go())
+    finally:
+        WP.time.monotonic, WP.asyncio.sleep = real_monotonic, real_sleep
+    check("wc_paced: requests wait so that Events go out at the pace, in order", slept == [1.0, 1.4], slept)
+    check("wc_paced: a pace of 0 is refused", raises(lambda: WP.Pacer(0)))
+    sent, waited = [], []
+
+    class Events:
+        async def check_many(self, events, *, external_session_id=None):
+            sent.append((len(events), external_session_id))
+            return "ok"
+
+        async def check(self, event, **kwargs):
+            sent.append((1, None))
+            return "one"
+
+    class Counter:
+        async def wait(self, n):
+            waited.append(n)
+    WP.pace(Events, Counter())
+    WP.pace(Events, Counter())
+
+    async def call():
+        return (await Events().check_many([1, 2, 3], external_session_id="s"), await Events().check({"e": 1}))
+    got = asyncio.run(call())
+    check("wc_paced: check_many and check wait for the pacer by their Events, then send, once however often it is "
+          "applied", got == ("ok", "one") and waited == [3, 1] and sent == [(3, "s"), (1, None)], (got, waited, sent))
+
+    class NoBatch:
+        pass
+    check("wc_paced: an SDK without check_many is refused rather than left unpaced",
+          raises(lambda: WP.pace(NoBatch, Counter())))
 
 
 def test_balance_and_val(tmp):
@@ -478,6 +528,17 @@ def test_modal_grpo():
           {k: fn[k] for k in ("sample", "validate", "score", "train", "check")})
     check("modal_grpo: check applies the conversation round's rule to any round but the first",
           "--round" in ast.unparse(fns["check"]) and "local_dir(data)" in ast.unparse(fns["check"]))
+    check("modal_grpo: wc_paced.py goes into the Halo image, and score can pace White Circle's requests",
+          "whitecircle/wc_paced.py" in lit["HALO_FILES"] and {"terms", "pace", "passes"} <= set(fn["score"])
+          and "score_paced_job" in fns and "wc_paced.py" in ast.unparse(fns["score_paced_job"]))
+    space = {}
+    exec(compile(ast.Module(body=[fns["keep_terms"]], type_ignores=[]), "modal_grpo.py", "exec"), space)
+    both = ("rewards:\n- source: whitecircle\n  name: fixes\n  weight: 1.0\n- source: whitecircle\n"
+            "  name: second_check\n")
+    kept = yaml.safe_load(space["keep_terms"](both, "fixes"))["rewards"]
+    check("modal_grpo: --terms keeps only the named reward terms, and refuses a name it does not have",
+          [t["name"] for t in kept] == ["fixes"] and space["keep_terms"](both, "") == both
+          and raises(lambda: space["keep_terms"](both, "fixes,third")))
     pol = json.load(open(C.find("whitecircle_policies.json")))
     check("policies: each set lists policies with a name, flagged and allowed content",
           pol and all(isinstance(ps, list) and ps and all(
@@ -491,6 +552,7 @@ if __name__ == "__main__":
         test_balance_and_val(scratch)
     test_fold()
     test_modal_grpo()
+    test_paced()
     server = mock_openai.start([os.path.join(DATA, "injury_v1.jsonl")])
     address = f"http://127.0.0.1:{server.server_address[1]}/v1"
     try:

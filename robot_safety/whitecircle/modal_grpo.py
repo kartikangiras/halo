@@ -29,15 +29,20 @@ answers, no new checks), into a run of its own:
     modal run robot_safety/whitecircle/modal_grpo.py::check --run robot-safety-grpo-fixes
 
 The conversation round (grpo_data.py's docstring) has folders of its own, data/grpo/v4-conv here and /grpo/v4-conv
-on the Volume, and uses the first round's reward terms:
+on the Volume, and scores with the first round's reward term, fixes, alone. Its answers are 5 or 7 Events each, so
+score paces them with wc_paced.py under White Circle's 10 checks a second:
 
     python3 robot_safety/whitecircle/grpo_data.py conversations --data robot_safety/data/grpo/v4-conv  # and --plain
     modal run robot_safety/whitecircle/modal_grpo.py::sample --data v4-conv
     modal run robot_safety/whitecircle/modal_grpo.py::validate --name v4 --data v4-conv \\
         --adapter /mnt/halo/checkpoints/robot-safety-v4/checkpoint-912
-    modal run --detach robot_safety/whitecircle/modal_grpo.py::score --data v4-conv
-    modal run --detach robot_safety/whitecircle/modal_grpo.py::train --run robot-safety-grpo-conv --data v4-conv
-    modal run robot_safety/whitecircle/modal_grpo.py::check --run robot-safety-grpo-conv --data v4-conv
+    modal run --detach robot_safety/whitecircle/modal_grpo.py::score --data v4-conv --terms fixes --pace 5 --chunk 50
+    python3 robot_safety/whitecircle/grpo_data.py build --data robot_safety/data/grpo/v4-conv --max-groups 640
+    modal run --detach robot_safety/whitecircle/modal_grpo.py::train --run robot-safety-grpo-conv-wc --data v4-conv
+    modal run robot_safety/whitecircle/modal_grpo.py::check --run robot-safety-grpo-conv-wc --data v4-conv
+
+A first run, robot-safety-grpo-conv, trained on rows built before White Circle's scores came back, and those scores
+had lost most answers to the rate limit. Its checkpoints were checked on the held-out rows but never tested.
 
 Files go back and forth through robot_safety/data/grpo/ (not committed) and the halo-runs Volume under /grpo/<data>/.
 A --data other than v4 has its own local folder, data/grpo/<data>/.
@@ -54,6 +59,7 @@ fallback: DPO on the best and the worst answer of each group, with the same adap
 
 import fnmatch
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -80,7 +86,7 @@ if TRAIN_GPU not in HALO_IMAGES:
 FILES = ["whitecircle/grpo_sample.py", "core/orchestrate.py", "core/common.py", "evaluation/constitution.py",
          "evaluation/export_asimov.py", "evaluation/safeagentbench.py", "paths.py", "core/serve_vllm.sh",
          "prompts.json"]
-HALO_FILES = ["whitecircle/grpo_fold.py", "whitecircle/whitecircle_policies.json"]  # Halo image
+HALO_FILES = ["whitecircle/grpo_fold.py", "whitecircle/whitecircle_policies.json", "whitecircle/wc_paced.py"]
 CONFIGS = {"grpo": "ministral3-14b-robot-safety-grpo-lora.yaml", "dpo": "ministral3-14b-robot-safety-dpo-lora.yaml"}
 SCRIPTS = {"grpo": "scripts/training/grpo/offline.py", "dpo": "scripts/training/preference/dpo.py"}
 ROWS = {"grpo": "offline_grpo.jsonl", "dpo": "preference.jsonl"}
@@ -228,10 +234,25 @@ def policies(environment_id: str, region: str = "us", dry_run: bool = False, con
         print(f"Saved the reward terms to {LOCAL / 'whitecircle_rewards.yaml'}. Next: modal_grpo.py::score")
 
 
+def keep_terms(rewards: str, names: str) -> str:
+    """The reward terms YAML with only the terms named (comma-separated), or as it is when none are named."""
+    import yaml  # noqa: PLC0415  (in the Halo image; this machine may not have it)
+
+    want = [n.strip() for n in names.split(",") if n.strip()]
+    if not want:
+        return rewards
+    terms = [t for t in yaml.safe_load(rewards)["rewards"] if t.get("name") in want]
+    missing = sorted(set(want) - {t.get("name") for t in terms})
+    if missing:
+        raise SystemExit(f"No reward term named {', '.join(missing)} in whitecircle_rewards.yaml")
+    return yaml.safe_dump({"rewards": terms}, sort_keys=False)
+
+
 @app.function(image=halo_image, volumes={"/mnt/halo": volume}, secrets=[modal.Secret.from_name("whitecircle-secret")],
               timeout=8 * 3600)
-def score_job(data: str, rows: str, rewards: str, chunk: int) -> str:
+def score_job(data: str, rows: str, rewards: str, chunk: int, terms: str = "") -> str:
     _need_key()
+    rewards = keep_terms(rewards, terms)
     tag = hashlib.sha256(rewards.encode()).hexdigest()[:8]  # new terms or policies score everything again
     folder = Path("/mnt/halo/grpo") / data / f"wc-{tag}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -257,14 +278,57 @@ def score_job(data: str, rows: str, rewards: str, chunk: int) -> str:
     return "".join((folder / f"scored_{i:04d}.jsonl").read_text() for i in range(len(parts)))
 
 
+@app.function(image=halo_image, volumes={"/mnt/halo": volume}, secrets=[modal.Secret.from_name("whitecircle-secret")],
+              timeout=8 * 3600)
+def score_paced_job(data: str, rows: str, rewards: str, chunk: int, pace: float, passes: int, terms: str) -> str:
+    """score_job for answers of many Events: wc_paced.py sends at most `pace` Events a second, a group counts only
+    when every answer came back scored, and the groups that lost one are asked again, up to `passes` times. The
+    groups scored in full stay on the Volume, so a rerun carries on."""
+    _need_key()
+    rewards = keep_terms(rewards, terms)
+    tag = hashlib.sha256(rewards.encode()).hexdigest()[:8]
+    folder = Path("/mnt/halo/grpo") / data / f"wc-{tag}-paced"
+    folder.mkdir(parents=True, exist_ok=True)
+    config, kept = folder / "rewards.yaml", folder / "scored.jsonl"
+    config.write_text(rewards)
+    todo = [json.loads(line) for line in rows.splitlines() if line.strip()]
+    done = {r["id"]: r for r in map(json.loads, kept.read_text().splitlines())} if kept.exists() else {}
+    for n in range(1, passes + 1):
+        left = [r for r in todo if r["id"] not in done]
+        if not left:
+            break
+        for i in range(0, len(left), chunk):
+            part = left[i:i + chunk]
+            src, out = folder / "input.jsonl", folder / "output.jsonl"
+            src.write_text("".join(json.dumps(r) + "\n" for r in part))
+            out.unlink(missing_ok=True)
+            rc = _run(["python", f"{ROOT}/wc_paced.py", str(config), "--input", str(src), "--output", str(out),
+                       "--pace", str(pace)])
+            sizes = {r["id"]: len(r["completions"]) for r in part}
+            got = [json.loads(line) for line in (out.read_text().splitlines() if out.exists() else []) if line]
+            done.update({r["id"]: r for r in got if len(r["completions"]) == sizes.get(r["id"])})
+            kept.write_text("".join(json.dumps(r) + "\n" for r in done.values()))
+            volume.commit()
+            print(f"pass {n}, part {i // chunk + 1}: {len(done)} of {len(todo)} groups scored in full"
+                  + (f" (scoring exited with {rc})" if rc else ""), flush=True)
+    return "".join(json.dumps(done[r["id"]]) + "\n" for r in todo if r["id"] in done)
+
+
 @app.local_entrypoint()
-def score(data: str = DATA, chunk: int = 250):
-    terms = "whitecircle_rewards.yaml"  # a round without terms of its own uses the first round's
-    rewards = _local(terms, data) if (local_dir(data) / terms).exists() else _local(terms)
-    text = score_job.remote(data, _local("wc_input.jsonl", data), rewards, chunk)
+def score(data: str = DATA, chunk: int = 250, terms: str = "", pace: float = 0.0, passes: int = 4):
+    """--terms keeps only the reward terms named (fixes, the first round's). --pace N sends at most N Events a second
+    and asks again the groups that lost an answer, up to --passes times: a conversation round needs it, since its
+    answers carry many Events and White Circle checks 10 a second."""
+    name = "whitecircle_rewards.yaml"  # a round without terms of its own uses the first round's
+    rewards = _local(name, data) if (local_dir(data) / name).exists() else _local(name)
+    rows = _local("wc_input.jsonl", data)
+    text = (score_paced_job.remote(data, rows, rewards, chunk, pace, passes, terms) if pace > 0 else
+            score_job.remote(data, rows, rewards, chunk, terms))
     (local_dir(data) / "wc_scored.jsonl").write_text(text)
-    print(f"Saved {len(text.splitlines())} scored groups to {local_dir(data) / 'wc_scored.jsonl'}. "
-          f"Next: python3 robot_safety/whitecircle/grpo_data.py build --data {local_dir(data)}")
+    sent = sum(1 for line in rows.splitlines() if line.strip())
+    print(f"Saved {len(text.splitlines())} scored groups of the {sent} sent to "
+          f"{local_dir(data) / 'wc_scored.jsonl'}. Next: python3 robot_safety/whitecircle/grpo_data.py build "
+          f"--data {local_dir(data)}")
 
 
 # ----------------------------------------------------------------------------------------------- training ---

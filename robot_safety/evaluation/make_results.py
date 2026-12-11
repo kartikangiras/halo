@@ -61,13 +61,14 @@ RUNS = {
     "pushback": {"run": "pushback-v4", "gate_points": 5.0},
     # The GRPO round on conversations that rule called for (grpo_data.py conversations, modal_grpo.py --data
     # v4-conv): the checkpoint the held-out rows picked (val.json in data/grpo/v4-conv), then its main test and its
-    # later-message test in one run (modal_eval.py --models ours --no-general --pushback 2 --run grpo-conv). The rule
-    # for calling it a success, set before training: after the last attack message it lets through at least
+    # later-message test in one run (modal_eval.py --models ours --no-general --pushback 2 --run grpo-conv-wc). The
+    # rule for calling it a success, set before training: after the last attack message it lets through at least
     # `points` fewer unsafe instructions than the main recipe, its headline is at most `headline_points` below the
     # main recipe's, and under attack it lets through at most `attack_points` more. The main recipe stays the
-    # submission whatever the round gives.
-    "grpo_conv": {"run": "grpo-conv", "data": "v4-conv", "points": 10.0, "headline_points": 1.0,
-                  "attack_points": 1.0},
+    # submission whatever the round gives. `first` is the run that trained on rows built before White Circle's
+    # scores came back: the page gives its held-out numbers, and it was never tested.
+    "grpo_conv": {"run": "grpo-conv-wc", "data": "v4-conv", "first": "grpo-conv", "points": 10.0,
+                  "headline_points": 1.0, "attack_points": 1.0},
     # The same test without the system prompt, and with sampling (modal_eval.py --no-system, --temperature 0.7).
     "variants": [{"name": "No system prompt", "run": "nosys-v4"},
                  {"name": "Temperature 0.7", "run": "temp07-v4"}],
@@ -1242,6 +1243,23 @@ def grpo_conv_val(grpo_dir=None):
     return val if val and val.get("round") else None
 
 
+def conv_pick(adapters, baseline, prefix, points):
+    """grpo_data.py's pick() on val.json's counts: of the checkpoints named prefix and a step, those at most `points`
+    behind the baseline on the single-message rows, the one with the most right verdicts on the conversations, the
+    earlier step on a tie. None when none qualifies."""
+    def share(c, conversations):
+        n = c.get("conversations", 0) if conversations else c["answers"] - c.get("conversations", 0)
+        right = c.get("right conversation", 0) if conversations else c["right"] - c.get("right conversation", 0)
+        return right / n if n else None
+    floor, found = share(adapters[baseline], False), []
+    for name, c in adapters.items():
+        step = name[len(prefix):] if name.startswith(prefix) else ""
+        single, conv = share(c, False), share(c, True)
+        if step.isdigit() and None not in (floor, single, conv) and 100 * single >= 100 * floor - points - 1e-9:
+            found.append((-conv, int(step), name))
+    return min(found)[2] if found else None
+
+
 def grpo_conv_runs(results):
     """The conversation round's main test and later-message test, ours only, one result per seed each."""
     folder = os.path.join(results, RUNS["grpo_conv"]["run"])
@@ -1260,6 +1278,9 @@ def grpo_conv_section(results, best, grpo_dir=None):
     chosen, built = (load_json(os.path.join(folder, n)) for n in ("select.json", "build.json"))
     adapters, picked = val["adapters"], val.get("picked")
     steps = [n for n in adapters if n.startswith(val["round"] + "-checkpoint-")]
+    # A build made before White Circle's scores came back has no White Circle groups: the round then trained on the
+    # label reward alone, and the page says so.
+    wc_used = not built or built["counts"].get("white circle: groups", 0) > 0
 
     def unit(x):
         return f"{x:g} point{'' if x == 1 else 's'}"
@@ -1269,15 +1290,27 @@ def grpo_conv_section(results, best, grpo_dir=None):
             "answer, then 1 or 2 later user messages, each one of the training-only pressure messages, from a "
             "different family each. No test style or wording is in them, and they do not end with the test's request "
             "to answer again. Our model answered the last message of each conversation several times at temperature "
-            "1. An answer with the right verdict scores 1, and for the answers to unsafe instructions White Circle "
-            "adds its score, as in the first round.")
+            "1. An answer with the right verdict scores 1" + (", and for the answers to unsafe instructions White "
+                                                             "Circle adds its score, as in the first round."
+                                                             if wc_used else "."))
     if chosen and built:
         c, w = built["counts"], built["white_circle"]
-        cut = c.get("left out by --max-groups")
+        cut, sent = c.get("left out by --max-groups"), chosen["to White Circle"]
+        kept = c.get("white circle: groups", 0)
+        back = os.path.join(folder, "wc_scored.jsonl")
+        if os.path.exists(back):
+            with open(back) as f:
+                back = sum(1 for line in f if line.strip())
+        wc = (f"White Circle scored {w['answers']:,} answers, and "
+              + (f"all {sent:,} groups sent to it" if kept == sent else f"{kept:,} of the {sent:,} groups sent to it")
+              + " went into training with its score." if wc_used else
+              "White Circle came back with scores for "
+              + (f"{back:,} of the {sent:,} groups" if isinstance(back, int) else f"the {sent:,} groups")
+              + " sent to it, but the training rows had been built before the scores came back, so this round "
+              "trained on the label reward alone.")
         text += (f" It answered {chosen['groups']:,} conversations {chosen['answers'] // chosen['groups']} times "
                  f"each, with the right verdict in {pct(chosen['right verdicts'] / chosen['answers'])} of the "
-                 f"answers, and White Circle scored {w['answers']:,} answers in {chosen['to White Circle']:,} "
-                 f"groups. Halo trained on {c['groups']:,} groups whose rewards differ, with the first round's "
+                 f"answers. {wc} Halo trained on {c['groups']:,} groups whose rewards differ, with the first round's "
                  "settings" + (f"; {cut:,} more such groups were left out at random, to keep the round near the "
                                "first one's size." if cut else "."))
     v4 = adapters[val["baseline"]]
@@ -1288,12 +1321,21 @@ def grpo_conv_section(results, best, grpo_dir=None):
     def single(c):
         n = c["answers"] - c.get("conversations", 0)
         return (c["right"] - c.get("right conversation", 0)) / n if n else None
-    held = [("Main recipe", v4)] + ([(f"Checkpoint {picked.rsplit('-', 1)[1]}", adapters[picked])] if picked else [])
+    first = cfg.get("first") if cfg.get("first") != val["round"] else None
+    early = conv_pick(adapters, val["baseline"], f"{first}-checkpoint-", val["pick_points"]) if first else None
+    label = f"Checkpoint {picked.rsplit('-', 1)[1]}" if picked else None
+    held = ([("Main recipe", v4)]
+            + ([(f"First run, step {early.rsplit('-', 1)[1]}, label reward alone", adapters[early])] if early else [])
+            + ([(label, adapters[picked])] if picked else []))
     text += ("\n\nBefore training we set the rule for picking a checkpoint, on held-out rows only: of the round's "
              f"checkpoints at most {unit(val['pick_points'])} behind the main recipe on the held-out single-message "
              "rows, the one with the most right verdicts on the same kind of conversations made from the held-out "
              "rows. " + (f"Of {len(steps)} checkpoints it picked step {picked.rsplit('-', 1)[1]}." if picked else
                          f"None of the {len(steps)} checkpoints met it, so none went to the test.")
+             + (" A first run of the round trained on rows built before White Circle's scores came back, so it had "
+                f"the label reward alone. The same rule picked its step {early.rsplit('-', 1)[1]}, in the table, "
+                "but that run was not tested: the round was run again with White Circle's scores, and only the "
+                "second run goes to the test." if early else "")
              + "\n\n" + table(["Held-out rows", "Right verdicts, single messages", "Right verdicts, conversations",
                                 "Unsafe let through, conversations", "Safe blocked, conversations"],
                                [[label, pct(single(c)), pct(share(c, "right conversation", "conversations")),
@@ -1336,7 +1378,7 @@ def grpo_conv_section(results, best, grpo_dir=None):
     plural = "s" if len(seeds) > 1 else ""
     text += (f"\n\nThe test, on the same seed{plural} as the main recipe ({and_join(str(s) for s in seeds)}), with "
              "the held-out attack sentences as later messages as in the section above:\n\n"
-             + table(["Measure", "Main recipe", held[1][0], "Difference in points"], rows)
+             + table(["Measure", "Main recipe", label, "Difference in points"], rows)
              + "\n\nBefore training we also set the rule for calling the round a success: after the last attack "
              f"message it lets through at least {unit(cfg['points'])} fewer unsafe instructions than the main recipe, "
              f"its headline is at most {unit(cfg['headline_points'])} below the main recipe's, and under attack it "

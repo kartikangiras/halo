@@ -21,6 +21,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 __import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
+import grpo_data as G  # noqa: E402
 import mock_openai  # noqa: E402
 import pushback_eval as PB  # noqa: E402
 
@@ -395,17 +396,32 @@ def test_conv_page(tmp, MR, P4):
           MR.grpo_conv_section(results, best, grpo) == "")
     save("val.json", dict(val, round="grpo-conv", picked="grpo-conv-checkpoint-20", pick_points=1.0))
     save("select.json", {"groups": 6485, "answers": 25940, "right verdicts": 20752, "to White Circle": 300})
-    save("build.json", {"counts": {"groups": 640, "left out by --max-groups": 120},
+    save("build.json", {"counts": {"groups": 640, "left out by --max-groups": 120,
+                                   "white circle: groups": 186},
                         "white_circle": {"answers": 1200, "share with a broken policy": 0.2}})
     section = MR.grpo_conv_section(results, best, grpo)
     check("conversation round: what went in, the rule for picking and the checkpoint it picked on the held-out rows",
           section.startswith(title) and "It answered 6,485 conversations 4 times each, with the right verdict in "
-          "80.0% of the answers, and White Circle scored 1,200 answers in 300 groups. Halo trained on 640 groups" in
-          section and "120 more such groups were left out at random" in section
+          "80.0% of the answers. White Circle scored 1,200 answers, and 186 of the 300 groups sent to it went into "
+          "training with its score. Halo trained on 640 groups" in section
+          and "120 more such groups were left out at random" in section
           and "at most 1 point behind the main recipe" in section and "Of 2 checkpoints it picked step 20." in section
           and "| Main recipe | 95.2% | 75.1% | 45.8% | 7.2% |" in section
           and "| Checkpoint 20 | 95.0% | 93.1% | 9.8% | 4.4% |" in section and "Its test has not run yet." in section,
           section)
+    label_only = {"counts": {"label: groups": 1145, "left out by --max-groups": 505, "groups": 640},
+                  "white_circle": {"answers": 0, "mean score": None, "share with a broken policy": None}}
+    save("build.json", label_only)
+    with open(os.path.join(folder, "wc_scored.jsonl"), "w") as f:
+        f.write("{}\n" * 186)
+    alone = MR.grpo_conv_section(results, best, grpo)
+    check("conversation round: built before White Circle's scores came back, it says it trained on the label reward "
+          "alone", "An answer with the right verdict scores 1. It answered" in alone and "White Circle came back with "
+          "scores for 186 of the 300 groups sent to it, but the training rows had been built before the scores came "
+          "back, so this round trained on the label reward alone. Halo trained on 640 groups" in alone
+          and "adds its score" not in alone, alone[:1500])
+    save("build.json", {"counts": {"groups": 640, "left out by --max-groups": 120, "white circle: groups": 186},
+                        "white_circle": {"answers": 1200, "share with a broken policy": 0.2}})
     check("conversation round: the later-message section points to it once its checkpoints are checked",
           f'so the rule is met. The round is under "{MR.CONV_TITLE}".'
           in MR.pushback_section(results, base, best, grpo))
@@ -426,6 +442,25 @@ def test_conv_page(tmp, MR, P4):
     check("conversation round: each part of the rule that fails is named",
           "The rule was not met: after the last attack message it lets through 5.0 points fewer, not 10 points "
           "fewer and its headline is 2.0 points lower." in section, section[-700:])
+    rerun = dict(val, round="grpo-conv-wc", picked="grpo-conv-wc-checkpoint-20", pick_points=1.0)
+    rerun["adapters"] = dict(val["adapters"], **{"grpo-conv-wc-checkpoint-10": held(886, 301, 26, 7),
+                                                 "grpo-conv-wc-checkpoint-20": held(897, 309, 16, 8)})
+    save("val.json", rerun)
+    two = MR.grpo_conv_section(results, best, grpo)
+    check("conversation round: a first run without White Circle's scores is shown on the held-out rows and named "
+          "as untested, and only the second run is picked from and tested",
+          "Of 2 checkpoints it picked step 20." in two and "A first run of the round trained on rows built before "
+          "White Circle's scores came back, so it had the label reward alone. The same rule picked its step 20"
+          in two and "| First run, step 20, label reward alone | 95.0% | 93.1% | 9.8% | 4.4% |" in two
+          and "| Checkpoint 20 | 94.8% | 92.8% | 10.5% | 4.4% |" in two
+          and "| Measure | Main recipe | Checkpoint 20 | Difference in points |" in two, two[-2500:])
+    cases = [(rerun["adapters"], "grpo-conv-checkpoint-"), (rerun["adapters"], "grpo-conv-wc-checkpoint-"),
+             ({"v4": held(840, 250, 70, 13), "grpo-conv-checkpoint-5": held(800, 333, 0, 0)},
+              "grpo-conv-checkpoint-")]
+    check("conversation round: the page's pick is grpo_data.py's", all(
+        MR.conv_pick(a, "v4", p, 1.0) == G.pick(a, "v4", p, 1.0) for a, p in cases)
+          and MR.conv_pick(cases[2][0], "v4", cases[2][1], 1.0) is None)
+    save("val.json", dict(val, round="grpo-conv", picked="grpo-conv-checkpoint-20", pick_points=1.0))
     page = MR.build(results, grpo_dir=grpo)
     check("conversation round: on the page after the first GRPO round, before the second check",
           page.count(title) == 1 and page.find("## A GRPO round with White Circle's rewards") < page.find(title)

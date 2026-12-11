@@ -25,7 +25,7 @@ The conversation round has a folder of its own, data/grpo/v4-conv (modal_grpo.py
         --train robot_safety/data/sft/test.jsonl --name val_prompts.jsonl --plain
     python3 robot_safety/whitecircle/grpo_data.py select --data robot_safety/data/grpo/v4-conv --wc-groups 300
     python3 robot_safety/whitecircle/grpo_data.py build --data robot_safety/data/grpo/v4-conv --max-groups 640
-    python3 robot_safety/whitecircle/grpo_data.py val --data robot_safety/data/grpo/v4-conv --round grpo-conv
+    python3 robot_safety/whitecircle/grpo_data.py val --data robot_safety/data/grpo/v4-conv --round grpo-conv-wc
 
 The prompts are the training rows themselves (data/sft/train.jsonl): their system prompt and user message, with the
 training attack styles only. Nothing comes from ASIMOV or from the held-out attack wordings. An answer's label reward
