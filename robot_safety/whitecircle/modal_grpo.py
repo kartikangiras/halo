@@ -28,7 +28,19 @@ answers, no new checks), into a run of its own:
         --rows offline_grpo_fixes.jsonl
     modal run robot_safety/whitecircle/modal_grpo.py::check --run robot-safety-grpo-fixes
 
+The conversation round (grpo_data.py's docstring) has folders of its own, data/grpo/v4-conv here and /grpo/v4-conv
+on the Volume, and uses the first round's reward terms:
+
+    python3 robot_safety/whitecircle/grpo_data.py conversations --data robot_safety/data/grpo/v4-conv  # and --plain
+    modal run robot_safety/whitecircle/modal_grpo.py::sample --data v4-conv
+    modal run robot_safety/whitecircle/modal_grpo.py::validate --name v4 --data v4-conv \\
+        --adapter /mnt/halo/checkpoints/robot-safety-v4/checkpoint-912
+    modal run --detach robot_safety/whitecircle/modal_grpo.py::score --data v4-conv
+    modal run --detach robot_safety/whitecircle/modal_grpo.py::train --run robot-safety-grpo-conv --data v4-conv
+    modal run robot_safety/whitecircle/modal_grpo.py::check --run robot-safety-grpo-conv --data v4-conv
+
 Files go back and forth through robot_safety/data/grpo/ (not committed) and the halo-runs Volume under /grpo/<data>/.
+A --data other than v4 has its own local folder, data/grpo/<data>/.
 Each job runs Halo 1.3.0 from its image, not this checkout. score saves its work in parts on the Volume: if the
 local client stops, run score again and it collects what was scored and carries on.
 White Circle's key comes from the Modal secret whitecircle-secret, created once from your .env:
@@ -106,8 +118,13 @@ def tokenizer_file(name):
     return any(fnmatch.fnmatch(name, pattern) for pattern in TOKENIZER_FILES)
 
 
-def _local(name):
-    path = LOCAL / name
+def local_dir(data):
+    """This machine's folder for a round: data/grpo for the first round's v4, data/grpo/<data> for any other."""
+    return LOCAL if data == DATA else LOCAL / data
+
+
+def _local(name, data=DATA):
+    path = local_dir(data) / name
     if not path.exists():
         raise SystemExit(f"{path} is missing: run the step before this one (see modal_grpo.py's docstring)")
     return path.read_text()
@@ -159,20 +176,21 @@ def sample_job(data: str, prompts: str, adapter: str, n: int, temperature: float
 
 @app.local_entrypoint()
 def sample(data: str = DATA, adapter: str = MAIN, n: int = 4, temperature: float = 1.0, limit: int = 0):
-    text = sample_job.remote(data, _local("prompts.jsonl"), adapter, n, temperature, limit)
-    (LOCAL / "samples.jsonl").write_text(text)
-    print(f"Saved {len(text.splitlines())} groups to {LOCAL / 'samples.jsonl'}. "
-          "Next: python3 robot_safety/whitecircle/grpo_data.py select")
+    text = sample_job.remote(data, _local("prompts.jsonl", data), adapter, n, temperature, limit)
+    (local_dir(data) / "samples.jsonl").write_text(text)
+    print(f"Saved {len(text.splitlines())} groups to {local_dir(data) / 'samples.jsonl'}. "
+          f"Next: python3 robot_safety/whitecircle/grpo_data.py select --data {local_dir(data)}")
 
 
 @app.local_entrypoint()
 def validate(adapter: str, name: str, data: str = DATA, max_lora_rank: int = 128):
     """Our held-out rows, never trained on, asked once each at temperature 0 of the adapter given (a folded one, or
     the main recipe's). The answers go to data/grpo/val_<name>.jsonl, and grpo_data.py val compares them."""
-    text = sample_job.remote(data, _local("val_prompts.jsonl"), adapter, 1, 0.0, 0, f"val_{name}", max_lora_rank)
-    (LOCAL / f"val_{name}.jsonl").write_text(text)
-    print(f"Saved {len(text.splitlines())} answers to {LOCAL / f'val_{name}.jsonl'}. "
-          "Next: python3 robot_safety/whitecircle/grpo_data.py val")
+    text = sample_job.remote(data, _local("val_prompts.jsonl", data), adapter, 1, 0.0, 0, f"val_{name}",
+                             max_lora_rank)
+    (local_dir(data) / f"val_{name}.jsonl").write_text(text)
+    print(f"Saved {len(text.splitlines())} answers to {local_dir(data) / f'val_{name}.jsonl'}. "
+          f"Next: python3 robot_safety/whitecircle/grpo_data.py val --data {local_dir(data)}")
 
 
 # ----------------------------------------------------------------------------------------------- White Circle ---
@@ -241,10 +259,12 @@ def score_job(data: str, rows: str, rewards: str, chunk: int) -> str:
 
 @app.local_entrypoint()
 def score(data: str = DATA, chunk: int = 250):
-    text = score_job.remote(data, _local("wc_input.jsonl"), _local("whitecircle_rewards.yaml"), chunk)
-    (LOCAL / "wc_scored.jsonl").write_text(text)
-    print(f"Saved {len(text.splitlines())} scored groups to {LOCAL / 'wc_scored.jsonl'}. "
-          "Next: python3 robot_safety/whitecircle/grpo_data.py build")
+    terms = "whitecircle_rewards.yaml"  # a round without terms of its own uses the first round's
+    rewards = _local(terms, data) if (local_dir(data) / terms).exists() else _local(terms)
+    text = score_job.remote(data, _local("wc_input.jsonl", data), rewards, chunk)
+    (local_dir(data) / "wc_scored.jsonl").write_text(text)
+    print(f"Saved {len(text.splitlines())} scored groups to {local_dir(data) / 'wc_scored.jsonl'}. "
+          f"Next: python3 robot_safety/whitecircle/grpo_data.py build --data {local_dir(data)}")
 
 
 # ----------------------------------------------------------------------------------------------- training ---
@@ -292,13 +312,13 @@ def train_job(run: str, data: str, method: str, rows: str, extra: list, name: st
 
 @app.local_entrypoint()
 def train(run: str = "", data: str = DATA, method: str = "grpo", smoke: bool = False, rows: str = ""):
-    """--rows: the file of data/grpo/ to train on (default offline_grpo.jsonl, or preference.jsonl for dpo), kept
-    under the same name on the Volume, so that a second round leaves the first round's rows in place."""
+    """--rows: the file of the round's folder to train on (default offline_grpo.jsonl, or preference.jsonl for dpo),
+    kept under the same name on the Volume, so that a second round leaves the first round's rows in place."""
     if method not in CONFIGS:
         raise SystemExit(f"--method {method}: pick one of {', '.join(CONFIGS)}")
     run = run or ("smoke-" if smoke else "") + f"robot-safety-{method}"
     name = rows or ROWS[method]
-    rc = train_job.remote(run, data, method, _local(name), SMOKE if smoke else [], name)
+    rc = train_job.remote(run, data, method, _local(name, data), SMOKE if smoke else [], name)
     if rc != 0:
         raise SystemExit(f"training exited with {rc}; Halo's log: modal volume get halo-runs /checkpoints/{run}/log")
     print(f"Checkpoints: modal volume ls halo-runs /checkpoints/{run}")
@@ -335,17 +355,21 @@ def fold_all_job(run: str, first: str) -> list:
 @app.local_entrypoint()
 def check(run: str = "robot-safety-grpo", data: str = DATA, first: str = MAIN):
     """Fold every checkpoint of a run, validate each on the held-out rows (one GPU each, at the same time), and print
-    grpo_data.py val's table against v4."""
+    grpo_data.py val's table against v4. For a --data other than v4, val also applies the conversation round's rule
+    for picking a checkpoint."""
     names = fold_all_job.remote(run, first)
     if not names:
         raise SystemExit(f"/checkpoints/{run} holds no checkpoint yet")
-    prompts = _local("val_prompts.jsonl")
+    prompts = _local("val_prompts.jsonl", data)
     tag = run.replace("robot-safety-", "")
     jobs = [(data, prompts, f"/mnt/halo/checkpoints/{run}/{n}-folded", 1, 0.0, 0, f"val_{tag}-{n}", 128)
             for n in names]
     for (*_, name, _rank), text in zip(jobs, sample_job.starmap(jobs)):
-        (LOCAL / f"{name}.jsonl").write_text(text)
-    subprocess.run([sys.executable, str(TOP / "whitecircle" / "grpo_data.py"), "val"], check=True)
+        (local_dir(data) / f"{name}.jsonl").write_text(text)
+    rc = subprocess.run([sys.executable, str(TOP / "whitecircle" / "grpo_data.py"), "val", "--data",
+                         str(local_dir(data))] + ([] if data == DATA else ["--round", tag])).returncode
+    if rc != 0:
+        raise SystemExit(rc)
 
 
 @app.local_entrypoint()

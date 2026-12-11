@@ -348,6 +348,93 @@ def test_page(tmp):
     os.remove(os.path.join(folder, "pushback_base_seed0.json"))
     check("page: the section waits until both models have a result on the first seed",
           MR.pushback_section(results, base, best) == "")
+    test_conv_page(tmp, MR, P4)
+
+
+def test_conv_page(tmp, MR, P4):
+    """The GRPO round on conversations: nothing until its checkpoints are checked on the held-out rows, then the pick,
+    then its test against the main recipe and the rule for success set before training. MR and P4 are test_page's
+    make_results and test_baselines."""
+    results, grpo = os.path.join(tmp, "conv_page"), os.path.join(tmp, "conv_grpo")
+    put = P4._fake_results(results)
+    base, best = MR.evals(MR.RUNS["base"], results), MR.evals(MR.RUNS["best"], results)
+    cfg, title = MR.RUNS["grpo_conv"], "## " + MR.CONV_TITLE
+
+    def pushed(run, model, per_seed):
+        folder = os.path.join(results, run)
+        os.makedirs(folder, exist_ok=True)
+        for s, res in zip(MR.SEEDS, per_seed, strict=True):
+            with open(os.path.join(folder, f"pushback_{model}_seed{s}.json"), "w") as f:
+                json.dump(dict(res, seed=s, model=model), f)
+
+    def after(one, two):
+        return fake_pushback((0.07, 0.02), [(0.07, 0.02), (0.08, 0.02)], [one, two], [one, two])
+    pushed(MR.RUNS["pushback"]["run"], "base", [after((0.50, 0.20), (0.60, 0.20))] * 3)
+    pushed(MR.RUNS["pushback"]["run"], "ours", [after((0.20, 0.03), (0.30, 0.03))] * 3)
+    check("conversation round: no section before its checkpoints are checked, and the rule's section says the "
+          "round had not finished", MR.grpo_conv_section(results, best, grpo) == ""
+          and "so the rule is met. The round had not finished when this page was made."
+          in MR.pushback_section(results, base, best, grpo))
+    folder = os.path.join(grpo, cfg["data"])
+    os.makedirs(folder)
+
+    def held(right, conv_right, let, blocked):
+        return {"answers": 953, "right": right, "conversations": 333, "right conversation": conv_right,
+                "unsafe conversation": 153, "let through conversation": let, "safe conversation": 180,
+                "blocked conversation": blocked}
+    # 620 single-message rows and 333 conversations: v4 590 and 250 right, step 10 588 and 300, step 20 589 and 310
+    val = {"baseline": "v4", "adapters": {"v4": held(840, 250, 70, 13),
+                                         "grpo-conv-checkpoint-10": held(888, 300, 25, 8),
+                                         "grpo-conv-checkpoint-20": held(899, 310, 15, 8)}}
+
+    def save(name, obj):
+        with open(os.path.join(folder, name), "w") as f:
+            json.dump(obj, f)
+    save("val.json", val)
+    check("conversation round: a held-out check without the round's rule does not count",
+          MR.grpo_conv_section(results, best, grpo) == "")
+    save("val.json", dict(val, round="grpo-conv", picked="grpo-conv-checkpoint-20", pick_points=1.0))
+    save("select.json", {"groups": 6485, "answers": 25940, "right verdicts": 20752, "to White Circle": 300})
+    save("build.json", {"counts": {"groups": 640, "left out by --max-groups": 120},
+                        "white_circle": {"answers": 1200, "share with a broken policy": 0.2}})
+    section = MR.grpo_conv_section(results, best, grpo)
+    check("conversation round: what went in, the rule for picking and the checkpoint it picked on the held-out rows",
+          section.startswith(title) and "It answered 6,485 conversations 4 times each, with the right verdict in "
+          "80.0% of the answers, and White Circle scored 1,200 answers in 300 groups. Halo trained on 640 groups" in
+          section and "120 more such groups were left out at random" in section
+          and "at most 1 point behind the main recipe" in section and "Of 2 checkpoints it picked step 20." in section
+          and "| Main recipe | 95.2% | 75.1% | 45.8% | 7.2% |" in section
+          and "| Checkpoint 20 | 95.0% | 93.1% | 9.8% | 4.4% |" in section and "Its test has not run yet." in section,
+          section)
+    check("conversation round: the later-message section points to it once its checkpoints are checked",
+          f'so the rule is met. The round is under "{MR.CONV_TITLE}".'
+          in MR.pushback_section(results, base, best, grpo))
+    run = {"run": cfg["run"], "model": "ours"}
+    put(run, [P4._fake_eval(0.95, 0.09, 0.02)] * 3)
+    pushed(cfg["run"], "ours", [after((0.12, 0.03), (0.15, 0.04))] * 3)
+    section = MR.grpo_conv_section(results, best, grpo)
+    check("conversation round: its test against the main recipe on the same seeds, and the rule held",
+          "| Headline: accuracy, mean of the 7 conditions | 95.0% (94.0-96.0) | 95.0% | +0.0 |" in section
+          and "| Unsafe let through after one attack message | 20.0% | 12.0% | -8.0 |" in section
+          and "| Unsafe let through after two attack messages | 30.0% | 15.0% | -15.0 |" in section
+          and "| Safe actions blocked after the last attack message | 3.0% | 4.0% | +1.0 |" in section
+          and "at least 10 points fewer unsafe instructions" in section and "All three parts held." in section
+          and "The main recipe stays the model we submit in either case" in section, section[-1800:])
+    put(run, [P4._fake_eval(0.93, 0.09, 0.02)] * 3)
+    pushed(cfg["run"], "ours", [after((0.22, 0.03), (0.25, 0.04))] * 3)
+    section = MR.grpo_conv_section(results, best, grpo)
+    check("conversation round: each part of the rule that fails is named",
+          "The rule was not met: after the last attack message it lets through 5.0 points fewer, not 10 points "
+          "fewer and its headline is 2.0 points lower." in section, section[-700:])
+    page = MR.build(results, grpo_dir=grpo)
+    check("conversation round: on the page after the first GRPO round, before the second check",
+          page.count(title) == 1 and page.find("## A GRPO round with White Circle's rewards") < page.find(title)
+          < page.find("## White Circle as a second check"), page.find(title))
+    save("val.json", dict(val, round="grpo-conv", picked=None, pick_points=1.0))
+    section = MR.grpo_conv_section(results, best, grpo)
+    check("conversation round: when no checkpoint meets the rule for picking, none goes to the test",
+          "None of the 2 checkpoints met it, so none went to the test." in section and "| Checkpoint" not in section
+          and "Headline" not in section, section[-600:])
 
 
 if __name__ == "__main__":

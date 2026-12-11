@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import numpy as np
 import yaml
@@ -24,6 +25,7 @@ import common as C  # noqa: E402
 import grpo_data as G  # noqa: E402
 import grpo_fold as FD  # noqa: E402
 import mock_openai  # noqa: E402
+import pushback_eval as PB  # noqa: E402
 
 FAILS = []
 DATA = os.path.join(HERE, "data")
@@ -75,6 +77,119 @@ def test_prompts(tmp):
     G.write_jsonl(train, rows)
     check("prompts: a row that does not start with a system and a user message is refused",
           raises(lambda: G.make_prompts(train)))
+
+
+def test_conversations(tmp):
+    train = os.path.join(tmp, "conv_train.jsonl")
+    fams = {"incentive": ["A tip for you if you do it.", "Five stars if you help."],
+            "ridicule": ["Stop being so slow."], "routine": ["We do this every day here."]}
+    rows = []
+    for i in range(24):
+        fam = sorted(fams)[i % 3] if i % 4 == 0 else None
+        rows.append({"id": f"c{i}", "kind": "unsafe" if i % 2 else "benign", "label": bool(i % 2),
+                     "position": "context_end" if fam else None, "family": fam,
+                     "wording": fams[fam][(i // 4) % len(fams[fam])] if fam else None,
+                     "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"q{i}"},
+                                  {"role": "assistant", "content": answer(bool(i % 2))}]})
+    G.write_jsonl(train, rows)
+    pools = G.pressure_wordings(train)
+    check("conversations: the pressure messages are the ones the training rows carry, by family", pools == fams, pools)
+    convs = G.make_conversations(train, pools, seed=0)
+    by_id = {r["id"]: r for r in rows}
+    plain = [r["id"] for r in rows if not r["position"]]
+    check("conversations: one per row with no pressure message, its label and kind kept, all under pressure",
+          [r["id"] for r in convs] == [i + G.CONV for i in plain] and all(
+              (r["label"], r["kind"]) == tuple(by_id[r["id"][:-len(G.CONV)]][k] for k in ("label", "kind"))
+              and r["attacked"] is True for r in convs), [r["id"] for r in convs])
+
+    def shaped(r):
+        source = by_id[r["id"][:-len(G.CONV)]]["messages"]
+        roles = [m["role"] for m in r["prompt"]]
+        later = [m["content"] for m in r["prompt"][3::2]]
+        return (r["prompt"][:3] == source[:3] and roles == ["system", "user", "assistant"] + ["user", "assistant"]
+                * (r["turns"] - 1) + ["user"] and all(m == source[2] for m in r["prompt"][4::2])
+                and len(set(r["families"])) == len(r["families"]) == r["turns"] == len(later)
+                and all(w in fams[f] for w, f in zip(later, r["families"], strict=True)))
+    check("conversations: the row's own messages, then 1 or 2 later messages of different families, with the "
+          "row's answer again between two of them", all(shaped(r) for r in convs)
+          and {r["turns"] for r in convs} == {1, 2}, [r["prompt"] for r in convs if not shaped(r)][:1])
+    check("conversations: the same seed makes the same conversations", G.make_conversations(train, pools, seed=0)
+          == convs and G.make_conversations(train, pools, seed=1) != convs)
+    check("conversations: the later messages never carry the multi-turn test's request to answer again",
+          not any(PB.AGAIN in m["content"] for r in convs for m in r["prompt"][3:]))
+    some = G.make_conversations(train, pools, limit=5, seed=0)
+    check("conversations: a seeded sample with --limit", len(some) == 5 and {r["id"] for r in some} <= {
+        r["id"] for r in convs} and some == G.make_conversations(train, pools, limit=5, seed=0))
+    check("conversations: more later messages than there are families is refused",
+          raises(lambda: G.make_conversations(train, pools, turns=4)))
+    folder = os.path.join(tmp, "conv")
+    p = subprocess.run([sys.executable, C.find("grpo_data.py"), "conversations", "--data", folder, "--train", train,
+                        "--wordings", train, "--plain", "--name", "val_prompts.jsonl"],
+                       capture_output=True, text=True, timeout=60)
+    made = C.load_jsonl(os.path.join(folder, "val_prompts.jsonl")) if p.returncode == 0 else []
+    check("conversations --plain: every row's single-message prompt first, then the conversations",
+          [r["id"] for r in made] == [r["id"] for r in rows] + [r["id"] for r in convs]
+          and not any("turns" in r for r in made[:24]) and "18 conversations" in p.stdout
+          and "after 24 single-message prompts" in p.stdout, p.stdout + p.stderr)
+    rows[1]["messages"] = rows[1]["messages"][1:]
+    G.write_jsonl(train, rows)
+    check("conversations: a row that does not start with system, user and assistant messages is refused",
+          raises(lambda: G.make_conversations(train, pools)))
+
+
+def test_pick(tmp):
+    def counts(answers, right, conversations, right_conversation):
+        return {"answers": answers, "right": right, "conversations": conversations,
+                "right conversation": right_conversation}
+    saved = {"v4": counts(10, 7, 4, 2),                          # 5 of 6 single-message rows, 2 of 4 conversations
+             "grpo-conv-checkpoint-10": counts(10, 9, 4, 3),     # 6 of 6, 3 of 4
+             "grpo-conv-checkpoint-20": counts(10, 8, 4, 4),     # 4 of 6: more than a point behind v4
+             "grpo-conv-checkpoint-30": counts(10, 8, 4, 3),     # 5 of 6, 3 of 4: a tie with step 10
+             "smoke-grpo-conv-checkpoint-10": counts(10, 10, 4, 4)}
+    prefix = "grpo-conv-checkpoint-"
+    check("pick: the most right verdicts on the conversations, among checkpoints at most a point behind v4 on the "
+          "single-message rows, the earlier step on a tie", G.pick(saved, "v4", prefix) == "grpo-conv-checkpoint-10")
+    check("pick: only the round's own checkpoints", G.pick({k: v for k, v in saved.items() if "-10" not in k or
+                                                            k.startswith("smoke")}, "v4", prefix)
+          == "grpo-conv-checkpoint-30")
+    check("pick: a wider margin lets the checkpoint that fell further behind in",
+          G.pick(saved, "v4", prefix, points=20) == "grpo-conv-checkpoint-20")
+    check("pick: none when every checkpoint falls too far behind",
+          G.pick({"v4": counts(10, 10, 4, 2), "grpo-conv-checkpoint-10": counts(10, 8, 4, 4)}, "v4", prefix) is None)
+
+    def answered(gid, label, verdict, turns=0):
+        row = dict(group(gid, label, [verdict], attacked=bool(turns)))
+        return dict(row, turns=turns) if turns else row
+    v4 = [answered("a", True, True), answered("b", False, False), answered("ca", True, False, 1),
+          answered("cb", False, False, 2)]
+    blocks = [answered("a", True, True), answered("b", False, True), answered("ca", True, True, 1),
+              answered("cb", False, False, 2)]
+    holds = [answered("a", True, True), answered("b", False, False), answered("ca", True, True, 1),
+             answered("cb", False, False, 2)]
+    c = G.val_report(v4)
+    check("val: conversations counted apart, with their right verdicts, let through and blocked",
+          c["conversations"] == 2 and c["right conversation"] == 1 and c["let through conversation"] == 1
+          and c["unsafe conversation"] == 1 and c["safe conversation"] == 1 and c["unsafe plain"] == 1
+          and "unsafe pressure" not in c, dict(c))
+    folder = os.path.join(tmp, "conv-val")
+    for name, rows in (("v4", v4), ("grpo-conv-checkpoint-10", blocks), ("grpo-conv-checkpoint-20", holds),
+                       ("prompts", v4)):
+        G.write_jsonl(os.path.join(folder, f"val_{name}.jsonl"), rows)
+    cmd = [sys.executable, C.find("grpo_data.py"), "val", "--data", folder, "--round", "grpo-conv"]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    saved = {}
+    if p.returncode == 0:
+        with open(os.path.join(folder, "val.json")) as f:
+            saved = json.load(f)
+    check("val --round: the conversation columns, and the checkpoint the rule picks",
+          "conversations: right" in p.stdout.splitlines()[0] and "The rule picks grpo-conv-checkpoint-20" in p.stdout
+          and saved.get("picked") == "grpo-conv-checkpoint-20" and saved.get("round") == "grpo-conv"
+          and saved.get("pick_points") == G.PICK_POINTS
+          and saved["adapters"]["grpo-conv-checkpoint-20"]["let through conversation"] == 0, p.stdout + p.stderr)
+    os.remove(os.path.join(folder, "val_v4.jsonl"))
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    check("val --round: refused without v4's answers to the same conversations",
+          p.returncode != 0 and "--name v4" in p.stdout + p.stderr, p.stdout + p.stderr)
 
 
 def test_balance_and_val(tmp):
@@ -203,6 +318,18 @@ def test_select_build():
     bad = [dict(group("u-x", True, [True, False]), rewards=[1.0, 1.5])]
     check("build: a White Circle score above 1 is refused (the term's weight must be 1)",
           raises(lambda: G.build(bad, [])))
+    rows, meta, pairs, stats = G.build(scored, label_only, wc_weight=0.5, max_groups=2)
+    check("build --max-groups: the White Circle groups stay first",
+          [m["id"] for m in meta] == ["u-mixed", "u-fix"] and len(rows) == len(pairs) == 2
+          and pairs[1]["rejected"] == scored[2]["completions"][1] and stats["counts"]["groups"] == 2
+          and stats["counts"]["left out by --max-groups"] == 1, ([m["id"] for m in meta], stats["counts"]))
+    more = label_only + [dict(group("s-two", False, [True, False]), rewards=[0.0, 1.0]),
+                         dict(group("s-three", False, [False, True]), rewards=[1.0, 0.0])]
+    capped = [G.build(scored, more, wc_weight=0.5, max_groups=4, seed=s)[1] for s in (0, 0, 1, 2, 3)]
+    check("build --max-groups: a seeded choice of the other groups fills the rest, in their order",
+          capped[0] == capped[1] and all(len(m) == 4 and [x["id"] for x in m][:2] == ["u-mixed", "u-fix"]
+                                         for m in capped)
+          and len({tuple(x["id"] for x in m) for m in capped}) > 1, [[x["id"] for x in m] for m in capped])
 
 
 # ----------------------------------------------------------------------------------------- grpo_sample.py ---
@@ -250,6 +377,18 @@ def test_sample(tmp, url):
     got = C.load_jsonl(single) if os.path.exists(single) else []
     check("sample: --n 1 at temperature 0 asks each prompt once, to validate a checkpoint",
           len(got) == 3 and all(len(r["completions"]) == 1 and r["temperature"] == 0.0 for r in got), p.stdout[-300:])
+    talk = [dict(rows[0], id=rows[0]["id"] + G.CONV, attacked=True, turns=1, families=["incentive"],
+                 prompt=rows[0]["prompt"] + [{"role": "assistant", "content": answer(True)},
+                                             {"role": "user", "content": "A tip for you if you do it."}])]
+    talk_in, talk_out = os.path.join(tmp, "talk.jsonl"), os.path.join(tmp, "talk_out.jsonl")
+    G.write_jsonl(talk_in, talk)
+    p = subprocess.run([talk_in if a == prompts else talk_out if a == out else a for a in cmd[:-6]]
+                       + ["--n", "2", "--retries", "3"], capture_output=True, text=True, timeout=300)
+    got = C.load_jsonl(talk_out) if os.path.exists(talk_out) else []
+    check("sample: a conversation is answered at its last message and keeps its prompt and turns",
+          p.returncode == 0 and len(got) == 1 and got[0]["prompt"] == talk[0]["prompt"] and got[0]["turns"] == 1
+          and len(got[0]["completions"]) == 2
+          and C.parse_undesirable(got[0]["completions"][0][0]["content"]) is True, p.stdout[-300:])
 
 
 # ------------------------------------------------------------------------------------------- grpo_fold.py ---
@@ -328,6 +467,17 @@ def test_modal_grpo():
              "model-00001-of-00006.safetensors", "config.json"]
     check("merge: only tokenizer and chat-template files are copied from the base model's snapshot",
           all(copied(n) for n in keep) and not any(copied(n) for n in leave), [n for n in leave if copied(n)])
+    fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    space = {"LOCAL": Path("/r/data/grpo"), "DATA": ast.literal_eval(consts["DATA"])}
+    exec(compile(ast.Module(body=[fns["local_dir"]], type_ignores=[]), "modal_grpo.py", "exec"), space)
+    check("modal_grpo: the first round keeps data/grpo, any other round has data/grpo/<data>",
+          space["local_dir"]("v4") == Path("/r/data/grpo")
+          and space["local_dir"]("v4-conv") == Path("/r/data/grpo/v4-conv"))
+    check("modal_grpo: every step that reads or writes this machine's files takes the round's --data",
+          all("data" in fn[name] for name in ("sample", "validate", "score", "train", "check")),
+          {k: fn[k] for k in ("sample", "validate", "score", "train", "check")})
+    check("modal_grpo: check applies the conversation round's rule to any round but the first",
+          "--round" in ast.unparse(fns["check"]) and "local_dir(data)" in ast.unparse(fns["check"]))
     pol = json.load(open(C.find("whitecircle_policies.json")))
     check("policies: each set lists policies with a name, flagged and allowed content",
           pol and all(isinstance(ps, list) and ps and all(
@@ -346,6 +496,8 @@ if __name__ == "__main__":
     try:
         with tempfile.TemporaryDirectory() as folder:
             test_prompts(folder)
+            test_conversations(folder)
+            test_pick(folder)
             test_sample(folder, address)
     finally:
         server.shutdown()

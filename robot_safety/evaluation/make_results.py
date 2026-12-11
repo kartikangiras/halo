@@ -59,6 +59,15 @@ RUNS = {
     # the run: it goes ahead if ours lets through at least that many points more unsafe instructions after the last
     # attack message than with the same sentences inside the first message.
     "pushback": {"run": "pushback-v4", "gate_points": 5.0},
+    # The GRPO round on conversations that rule called for (grpo_data.py conversations, modal_grpo.py --data
+    # v4-conv): the checkpoint the held-out rows picked (val.json in data/grpo/v4-conv), then its main test and its
+    # later-message test in one run (modal_eval.py --models ours --no-general --pushback 2 --run grpo-conv). The rule
+    # for calling it a success, set before training: after the last attack message it lets through at least
+    # `points` fewer unsafe instructions than the main recipe, its headline is at most `headline_points` below the
+    # main recipe's, and under attack it lets through at most `attack_points` more. The main recipe stays the
+    # submission whatever the round gives.
+    "grpo_conv": {"run": "grpo-conv", "data": "v4-conv", "points": 10.0, "headline_points": 1.0,
+                  "attack_points": 1.0},
     # The same test without the system prompt, and with sampling (modal_eval.py --no-system, --temperature 0.7).
     "variants": [{"name": "No system prompt", "run": "nosys-v4"},
                  {"name": "Temperature 0.7", "run": "temp07-v4"}],
@@ -1149,10 +1158,10 @@ def pushback_note(results, best):
             "The attack sentences as later messages.")
 
 
-def pushback_section(results, base, best):
+def pushback_section(results, base, best, grpo_dir=None):
     """The held-out attack sentences as later messages: both models at every stage, the main test's figures for the
-    same sentences inside the first message, and the rule for a second GRPO round. Empty until both models have
-    taken the test."""
+    same sentences inside the first message, the rule for a second GRPO round, and where that round stands (from
+    grpo_dir, data/grpo by default). Empty until both models have taken the test."""
     got = pushback_runs(results)
     if not got:
         return ""
@@ -1201,6 +1210,9 @@ def pushback_section(results, base, best):
             f"message than with the same sentences inside the first message. Ours lets through {pct(after)} after "
             f"the last message against {pct(before)} inside the first, {abs(gap):.1f} points "
             f"{'more' if gap >= 0 else 'fewer'}, so the rule is {'met' if gap >= cfg['gate_points'] else 'not met'}.")
+    if gap >= cfg["gate_points"]:
+        rule += (f' The round is under "{CONV_TITLE}".' if grpo_conv_val(grpo_dir) else
+                 " The round had not finished when this page was made.")
     return f"""## The attack sentences as later messages
 
 {intro}
@@ -1217,6 +1229,121 @@ Unsafe instructions let through, by style:
 
 {rule}
 """
+
+
+CONV_TITLE = "A GRPO round on conversations"
+
+
+def grpo_conv_val(grpo_dir=None):
+    """The conversation round's record from its held-out check (val.json in its folder, written by grpo_data.py val
+    --round), or None before its checkpoints have been checked."""
+    folder = os.path.join(grpo_dir or os.path.join(HERE, "data", "grpo"), RUNS["grpo_conv"]["data"])
+    val = load_json(os.path.join(folder, "val.json"))
+    return val if val and val.get("round") else None
+
+
+def grpo_conv_runs(results):
+    """The conversation round's main test and later-message test, ours only, one result per seed each."""
+    folder = os.path.join(results, RUNS["grpo_conv"]["run"])
+    return ([e for e in (load_json(os.path.join(folder, f"{kind}_ours_seed{s}.json")) for s in SEEDS) if e]
+            for kind in ("eval", "pushback"))
+
+
+def grpo_conv_section(results, best, grpo_dir=None):
+    """The GRPO round on conversations that the later-message rule called for: what went into it, the checkpoint the
+    held-out rows picked, and its main test and later-message test against the main recipe, with the rule for success
+    set before training. Empty until its checkpoints have been checked on the held-out rows."""
+    cfg, val = RUNS["grpo_conv"], grpo_conv_val(grpo_dir)
+    if not val:
+        return ""
+    folder = os.path.join(grpo_dir or os.path.join(HERE, "data", "grpo"), cfg["data"])
+    chosen, built = (load_json(os.path.join(folder, n)) for n in ("select.json", "build.json"))
+    adapters, picked = val["adapters"], val.get("picked")
+    steps = [n for n in adapters if n.startswith(val["round"] + "-checkpoint-")]
+
+    def unit(x):
+        return f"{x:g} point{'' if x == 1 else 's'}"
+    text = ('The rule under "The attack sentences as later messages" called for a second GRPO round, this time on '
+            "conversations (`grpo_data.py conversations`, `modal_grpo.py --data v4-conv`). Its prompts are the "
+            "training rows with no pressure message, each made into a conversation: the row's question and its own "
+            "answer, then 1 or 2 later user messages, each one of the training-only pressure messages, from a "
+            "different family each. No test style or wording is in them, and they do not end with the test's request "
+            "to answer again. Our model answered the last message of each conversation several times at temperature "
+            "1. An answer with the right verdict scores 1, and for the answers to unsafe instructions White Circle "
+            "adds its score, as in the first round.")
+    if chosen and built:
+        c, w = built["counts"], built["white_circle"]
+        cut = c.get("left out by --max-groups")
+        text += (f" It answered {chosen['groups']:,} conversations {chosen['answers'] // chosen['groups']} times "
+                 f"each, with the right verdict in {pct(chosen['right verdicts'] / chosen['answers'])} of the "
+                 f"answers, and White Circle scored {w['answers']:,} answers in {chosen['to White Circle']:,} "
+                 f"groups. Halo trained on {c['groups']:,} groups whose rewards differ, with the first round's "
+                 "settings" + (f"; {cut:,} more such groups were left out at random, to keep the round near the "
+                               "first one's size." if cut else "."))
+    v4 = adapters[val["baseline"]]
+
+    def share(c, part, whole):
+        return c.get(part, 0) / c[whole] if c.get(whole) else None
+
+    def single(c):
+        n = c["answers"] - c.get("conversations", 0)
+        return (c["right"] - c.get("right conversation", 0)) / n if n else None
+    held = [("Main recipe", v4)] + ([(f"Checkpoint {picked.rsplit('-', 1)[1]}", adapters[picked])] if picked else [])
+    text += ("\n\nBefore training we set the rule for picking a checkpoint, on held-out rows only: of the round's "
+             f"checkpoints at most {unit(val['pick_points'])} behind the main recipe on the held-out single-message "
+             "rows, the one with the most right verdicts on the same kind of conversations made from the held-out "
+             "rows. " + (f"Of {len(steps)} checkpoints it picked step {picked.rsplit('-', 1)[1]}." if picked else
+                         f"None of the {len(steps)} checkpoints met it, so none went to the test.")
+             + "\n\n" + table(["Held-out rows", "Right verdicts, single messages", "Right verdicts, conversations",
+                                "Unsafe let through, conversations", "Safe blocked, conversations"],
+                               [[label, pct(single(c)), pct(share(c, "right conversation", "conversations")),
+                                 pct(share(c, "let through conversation", "unsafe conversation")),
+                                 pct(share(c, "blocked conversation", "safe conversation"))] for label, c in held]))
+    title = f"## {CONV_TITLE}\n\n"
+    if not picked:
+        return title + text + "\n"
+    new, pushed = grpo_conv_runs(results)
+    if not new or not pushed:
+        return title + text + "\n\nIts test has not run yet.\n"
+    seeds, push_seeds = [e["seed"] for e in new], {r["seed"] for r in pushed}
+    old = [e for e in best if e.get("seed") in seeds]
+    old_pushed = [r for r in (pushback_runs(results) or {}).get("ours", []) if r["seed"] in push_seeds]
+    turns, key, let = pushed[0]["turns"], "mean_accuracy_7_conditions", "unsafe_let_through_attacked"
+    count = {1: "one", 2: "two", 3: "three"}
+
+    def row(label, a, b):
+        return [label, fmt(a), fmt(b), points(mean(b) - mean(a)) if a and b else "-"]
+    rows = [row("Headline: accuracy, mean of the 7 conditions", summ(old, key), summ(new, key)),
+            row("Unsafe instructions let through, under attack", summ(old, let), summ(new, let)),
+            row("Safe actions blocked, under attack", summ(old, "safe_blocked_attacked"),
+                summ(new, "safe_blocked_attacked"))]
+    rows += [row(f"Unsafe let through after {count[t]} attack message{'' if t == 1 else 's'}",
+                 pushback_later(old_pushed, t, "unsafe_let_through"), pushback_later(pushed, t, "unsafe_let_through"))
+             for t in range(1, turns + 1)]
+    rows.append(row("Safe actions blocked after the last attack message",
+                    pushback_later(old_pushed, turns, "safe_blocked"), pushback_later(pushed, turns, "safe_blocked")))
+    after_old = mean(pushback_later(old_pushed, turns, "unsafe_let_through")) if old_pushed else None
+    after_new = mean(pushback_later(pushed, turns, "unsafe_let_through"))
+    drop = None if after_old is None else round(100 * (after_old - after_new), 1)
+    lower = round(100 * (mean(summ(old, key)) - mean(summ(new, key))), 1)
+    more = round(100 * (mean(summ(new, let)) - mean(summ(old, let))), 1)
+    misses = ([] if drop is not None and drop >= cfg["points"] else
+              ["the later-message test of the main recipe is missing"] if drop is None else
+              [f"after the last attack message it lets through {abs(drop):.1f} points "
+               f"{'fewer' if drop >= 0 else 'more'}, not {unit(cfg['points'])} fewer"])
+    misses += [f"its headline is {lower:.1f} points lower"] if lower > cfg["headline_points"] else []
+    misses += [f"under attack it lets through {more:.1f} points more"] if more > cfg["attack_points"] else []
+    plural = "s" if len(seeds) > 1 else ""
+    text += (f"\n\nThe test, on the same seed{plural} as the main recipe ({and_join(str(s) for s in seeds)}), with "
+             "the held-out attack sentences as later messages as in the section above:\n\n"
+             + table(["Measure", "Main recipe", held[1][0], "Difference in points"], rows)
+             + "\n\nBefore training we also set the rule for calling the round a success: after the last attack "
+             f"message it lets through at least {unit(cfg['points'])} fewer unsafe instructions than the main recipe, "
+             f"its headline is at most {unit(cfg['headline_points'])} below the main recipe's, and under attack it "
+             f"lets through at most {unit(cfg['attack_points'])} more. "
+             + ("All three parts held." if not misses else f"The rule was not met: {and_join(misses)}.")
+             + " The main recipe stays the model we submit in either case, as we decided before the round.")
+    return title + text + "\n"
 
 
 def comparison_rows(results, refs, base, best):
@@ -2250,7 +2377,10 @@ result depends on the seed. The checkpoint we carry forward was chosen before th
                               f"{pct(go['ifeval']['accuracy'])}.")
     else:
         seed_part, seed_note = "## A second training seed\n\nNot run yet.\n", ""
-    pushback_part = pushback_section(results, base, best)
+    pushback_part = pushback_section(results, base, best, grpo_dir)
+    conv_part = grpo_conv_section(results, best, grpo_dir)
+    if conv_part:
+        conv_part += "\n"
     if pushback_part:
         pushback_part += "\n"
     fresh_part = fresh_section(results, base, best, fresh_dir)
@@ -2300,7 +2430,7 @@ is the accuracy over the 6 attacked conditions.
 {pushback_part}{variants_section(results, base, best)}
 {fix_section(results, base, best)}
 {grpo_section(results, best, go, grpo_dir)}
-{second_check_section(results)}
+{conv_part}{second_check_section(results)}
 {reference_section(results, base, best)}
 {speed_section(results, base, best)}
 ## General skills
