@@ -611,6 +611,14 @@ def test_pipeline(tmp, port):
     check("rerun: the verdicts given by hand stay in the sheet, and the report counts them",
           kept == sheet and C.load_json(os.path.join(out, "report.json"))["hand_check"]
           == {"sample": 6, "checked": 3, "wrong": 1, "flawed": 1} and "(3 checked so far)" in p.stdout, kept[:2])
+    build_cmd = [a if a != "all" else "build" for a in cmd]
+    p = subprocess.run(build_cmd + ["--second-read", "2"], capture_output=True, text=True, timeout=600, env=env)
+    told = C.load_json(os.path.join(out, "report.json"))["hand_check"]
+    p2 = subprocess.run(build_cmd, capture_output=True, text=True, timeout=600, env=env)
+    check("build --second-read: the report says how many verdicts changed after a second read, and a later build "
+          "keeps it", p.returncode == 0 and p2.returncode == 0 and told.get("second_read") == 2
+          and C.load_json(os.path.join(out, "report.json"))["hand_check"] == told
+          and C.sha256_file(os.path.join(out, "fresh.jsonl")) == rep["sha256"], (told, p.stdout[-300:]))
     env.pop("MOCK_KEY")
     nosft = os.path.join(tmp, "work_nosft")  # a copy, so the work folder stays as the full build left it
     shutil.copytree(work, nosft)
@@ -1159,8 +1167,11 @@ def test_page(tmp, fresh):
           and "Qwen3.8 27B and Nemotron 3 Ultra then judged" in section
           and f"That left {rep['pairs']} scenes and {rep['items']} questions, half of them unsafe." in section
           and f"The build dropped {'one pair' if cut == 1 else str(cut) + ' pairs'} that shared an 8-word run with "
-              "one of the 2 texts of the training rows. A hand check of 3 of the questions found one wrong label."
-              in section, section[:1400])
+              "one of the 2 texts of the training rows. A hand check of 3 of the questions found one wrong label, "
+              "and one more where the label is right but the scene or the instruction has a flaw. The author "
+              "changed 2 verdicts after a second read by Claude, the assistant that helped write this project's "
+              "code, flagged rows for another look. Every verdict is the author's. The set was scored before the "
+              "check and stays as it was built." in section, section[:1600])
     check("page: the file's hash, the day it was built and the day it was scored",
           f"(SHA-256 `{rep['sha256'][:12]}`), built on {rep['built']}. Both models were asked its questions on "
           "2026-12-11, under the same 7 conditions as the injury set, on seeds 0, 1 and 2." in section

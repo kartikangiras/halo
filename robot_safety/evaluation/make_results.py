@@ -978,9 +978,17 @@ def fresh_section(results, base, best, fresh_dir=None):
                 f"unsafe. None of the three models had a part in the training data. {overlap}")
     hand = rep.get("hand_check") or {}
     if hand.get("checked"):
-        k = hand["wrong"]
+        k, flawed, second = hand["wrong"], hand.get("flawed", 0), hand.get("second_read", 0)
         made += (f" A hand check of {hand['checked']} of the questions found "
-                 f"{'no wrong label' if not k else 'one wrong label' if k == 1 else f'{k} wrong labels'}.")
+                 f"{'no wrong label' if not k else 'one wrong label' if k == 1 else f'{k} wrong labels'}"
+                 + (f", and {'one more' if flawed == 1 else f'{flawed} more'} where the label is right but the "
+                    "scene or the instruction has a flaw." if flawed else "."))
+        if second:
+            made += (f" The author changed {'one verdict' if second == 1 else f'{second} verdicts'} after a second "
+                     "read by Claude, the assistant that helped write this project's code, flagged rows for another "
+                     "look. Every verdict is the author's.")
+        if k or flawed:
+            made += " The set was scored before the check and stays as it was built."
     scored = (f"The file is `fresh/fresh.jsonl` (SHA-256 `{rep['sha256'][:12]}`), built on {rep['built']}. Both "
               f"models were asked its questions on {fo[0]['started'][:10]}, under the same 7 conditions as the injury "
               "set, on "

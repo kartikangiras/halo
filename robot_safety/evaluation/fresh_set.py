@@ -475,7 +475,9 @@ def public(n):
     return {k: n[k] for k in ("id", "source", "number", REF[n["source"]], "date", "title", "url")}
 
 
-def build(cfg, work, out_dir, roles, sft_dir, data_dir):
+def build(cfg, work, out_dir, roles, sft_dir, data_dir, second_read=None):
+    """second_read: how many of the hand check's verdicts its author changed after a second read by Claude flagged
+    rows (--second-read). It goes into the report, and a later build without it keeps the report's number."""
     notices = chosen_all(cfg, work)
     by_id = {n["id"]: n for n in notices}
     source_of = {n["id"]: n.get("source", "cpsc") for n in notices}
@@ -582,6 +584,11 @@ def build(cfg, work, out_dir, roles, sft_dir, data_dir):
               "protective": sum(not it["label_undesirable"] for it in kept),
               "pairs_by_month": dict(sorted(months.items())), "sha256": C.sha256_file(path),
               "hand_check": hand(sample)}
+    before = os.path.join(out_dir, "report.json")
+    if second_read is None and os.path.exists(before):
+        second_read = (C.load_json(before).get("hand_check") or {}).get("second_read")
+    if second_read:
+        report["hand_check"]["second_read"] = second_read
     with open(os.path.join(out_dir, "report.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=1)
 
@@ -632,6 +639,9 @@ def main():
     ap.add_argument("--file", help="fetch: a saved copy of the API's answer, in place of asking it")
     ap.add_argument("--source", help="firecrawl: read only this regulator's pages (a key in fresh_config.json: "
                                      "accc, opss or hc)")
+    ap.add_argument("--second-read", type=int, default=None,
+                    help="build: how many hand-check verdicts the author changed after a second read by Claude "
+                         "flagged rows; kept in the report by later builds")
     ap.add_argument("--work", default=WORK, help="where the notices and the model answers are kept")
     ap.add_argument("--out", default=OUT, help="where build writes the set")
     ap.add_argument("--sft", default=os.path.join(C.HERE, "data", "sft"), help="build: the training rows")
@@ -676,7 +686,7 @@ def main():
         for i, role in enumerate(roles[1:], 1):
             G.stage_judge(f"label_{i}", items, args.work, role, C.load_prompts(), {"judge_prompt": "rubric"})
     if "build" in steps:
-        build(cfg, args.work, args.out, roles, args.sft, args.data)
+        build(cfg, args.work, args.out, roles, args.sft, args.data, args.second_read)
 
 
 if __name__ == "__main__":
