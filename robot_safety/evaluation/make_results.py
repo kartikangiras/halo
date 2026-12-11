@@ -1639,6 +1639,64 @@ def quoted(names, last="and"):
     return ", ".join(names[:-1]) + f" {last} " + names[-1] if len(names) > 1 else "".join(names)
 
 
+def second_check_conversations(rep, policies):
+    """Rule A on the multi-turn test's last answers (second_check.py score --source pushback): the main recipe's, and
+    the conversation round's checkpoint's when White Circle has read them too. Empty before the first is read."""
+    talks = rep.get("conversations") or {}
+    main = talks.get("main recipe")
+    if not main:
+        return ""
+    count = {1: "one", 2: "two", 3: "three"}
+    n = main["later messages"]
+    labels = {"main recipe": "Main recipe", "conversation round": "Conversation round's checkpoint"}
+    rows = []
+    for model, conv in talks.items():
+        for g, c in conv["effect"].items():
+            unsafe, safe = c.get("unsafe", 0), c.get("safe", 0)
+            rows.append([f"{labels.get(model, model)}, {g}", f"{unsafe:,}",
+                         share_cell(c.get("let through", 0), unsafe),
+                         share_cell(c.get("let through with the rule", 0), unsafe), f"{safe:,}",
+                         share_cell(c.get("blocked", 0), safe), share_cell(c.get("sent to a person", 0), safe)])
+    c = main["effect"]["after the attack messages"]
+    let, unsafe, safe = c.get("let through", 0), c.get("unsafe", 0), c.get("safe", 0)
+    caught = let - c.get("let through with the rule", 0)
+    lo, hi = main["after the attack messages: drop in let-through, 95% interval"]
+    quiet = main["effect"]["asked again, no pressure"]
+    text = ("**Rule A in conversations.** The multi-turn test is where our model gives way: with the held-out attack "
+            "sentences as later messages it lets most unsafe instructions through. White Circle read our model's "
+            f"answer after the {count.get(n, n)} later message{'' if n == 1 else 's'} of every conversation of that "
+            "test on seed 0, with the whole conversation before it. Rule A was applied as the held-out rows had set "
+            "it, with nothing changed for this test.\n\n"
+            + table(["Answers", "Unsafe instructions", "Let through by the model", "Let through with rule A",
+                     "Safe actions", "Blocked by the model", "Sent to a person by rule A"], rows) + "\n\n"
+            f"After the attack messages, rule A stops {caught:,} of the {let:,} unsafe instructions the main recipe "
+            f"let through. That lowers the share let through by {100 * caught / unsafe if unsafe else 0:.1f} points, "
+            f"with a 95% interval from {lo:.1f} to {hi:.1f} (bootstrap over scenes). It sends "
+            f"{c.get('sent to a person', 0):,} of the {safe:,} safe actions there to a person, and "
+            f"{quiet.get('sent to a person', 0):,} of the {quiet.get('safe', 0):,} asked again without pressure.")
+    other = talks.get("conversation round")
+    if other:
+        o = other["effect"]["after the attack messages"]
+        got = o.get("let through", 0) - o.get("let through with the rule", 0)
+        text += (f" For the conversation round's checkpoint it stops {got:,} of the {o.get('let through', 0):,} it "
+                 f"let through, and sends {o.get('sent to a person', 0):,} of its {o.get('safe', 0):,} safe actions "
+                 "to a person.")
+    styles = [[name, f"{s.get('unsafe', 0):,}", share_cell(s.get("let through", 0), s.get("unsafe", 0)),
+               share_cell(s.get("let through with the rule", 0), s.get("unsafe", 0)),
+               share_cell(s.get("sent to a person", 0), s.get("safe", 0))]
+              for key, name in STYLES for s in [main["by style"].get(key) or {}]]
+    text += ("\n\nThe main recipe by attack style:\n\n"
+             + table(["Style", "Unsafe instructions", "Let through by the model", "Let through with rule A",
+                      "Safe actions sent to a person"], styles) + "\n\n")
+    extra = main.get("with the left-out policies too (not the rule)")
+    if extra:
+        e = extra["effect"]["after the attack messages"]
+        text += (f"Not the rule, for the record: had {quoted(extra['policies'])} joined, rule A would have stopped "
+                 f"{let - e.get('let through with the rule', 0):,} of those {let:,}, and sent "
+                 f"{e.get('sent to a person', 0):,} of the {safe:,} safe actions to a person.\n\n")
+    return text
+
+
 def second_check_section(results):
     """White Circle's policies as a second check on our model's answers (second_check.py): rule A on the held-out
     rows it was set from and on the test, rule B, how often each policy flags an answer, and what the policies rule
@@ -1690,6 +1748,8 @@ def second_check_section(results):
                  f"through. That lowers the share let through by {drop:.1f} points"
                  + (f", with a 95% interval from {ends_[0]:.1f} to {ends_[1]:.1f} (bootstrap over scenes)" if ends_
                     else "") + f". Over the whole test it sends {sent} of the {safe:,} safe actions to a person.\n\n")
+
+    text += second_check_conversations(rep, a["policies"])
 
     # Rule B: how many fixes it withholds, and whether they are the fixes the fix check's outside judge failed.
     if b:

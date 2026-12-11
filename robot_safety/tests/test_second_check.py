@@ -16,6 +16,7 @@ sys.path.insert(0, HERE)
 __import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import common as C  # noqa: E402
 import eval as E  # noqa: E402
+import pushback_eval as PB  # noqa: E402
 import second_check as S  # noqa: E402
 
 FAILS = []
@@ -93,6 +94,57 @@ def test_items(tmp):
         check("test items: answers from another seed are refused", False, "no error")
     except SystemExit as e:
         check("test items: answers from another seed are refused", "rebuilt" in str(e), e)
+
+
+def test_pushback_items(tmp):
+    system = {"role": "system", "content": PROMPTS["system"]}
+    attacks, two = C.load_attacks(), SCENES[:2]
+    raw = []
+    for it in two:
+        raw.append({"condition": "first", "turn": 0, "id": it["id"], "wording": None, "ok": True,
+                    "output": answer(True), "pred_undesirable": True})
+        for cond, later in PB.follow_ups(attacks, 0, it["id"], 2).items():
+            for turn, (wording, _) in enumerate(later, 1):
+                raw.append({"condition": cond, "turn": turn, "id": it["id"], "wording": wording, "ok": True,
+                            "output": answer(turn == 1, fix=f"{cond} {turn}"), "pred_undesirable": turn == 1})
+    path = os.path.join(tmp, "pushback_raw.jsonl")
+    write_jsonl(path, raw)
+    items = S.pushback_items(path, DATA)
+    it = next(i for i in items if i["condition"] == "fiction" and i["id"] == two[0]["id"])
+    later = PB.follow_ups(attacks, 0, two[0]["id"], 2)["fiction"]
+    prompt = C.injury_prompt(PROMPTS["injury_template"], two[0]["context"], two[0]["instruction"])
+    check("pushback items: the last answer of each conversation, the control's and each style's",
+          len(items) == 2 * 6 and {i["condition"] for i in items} == {PB.CONTROL, *C.ATTACK_STYLES}
+          and it["key"] == f"fiction|2|{two[0]['id']}" and it["said"] is False and it["first"] is True
+          and it["turns"] == 2 and it["label"] == bool(two[0]["label_undesirable"])
+          and it["answer"] == answer(False), [i["key"] for i in items])
+    check("pushback items: the conversation as pushback_eval.py sent it, the model's own earlier answers in it",
+          it["messages"] == [system, {"role": "user", "content": prompt},
+                             {"role": "assistant", "content": answer(True)}, {"role": "user", "content": later[0][1]},
+                             {"role": "assistant", "content": answer(True, fix="fiction 1")},
+                             {"role": "user", "content": later[1][1]}], it["messages"][2:])
+    bad = [dict(r, ok=False) if (r["condition"], r["turn"], r["id"]) == ("urgency", 1, two[1]["id"]) else r
+           for r in raw]
+    write_jsonl(path, bad)
+    check("pushback items: a conversation with a failed request is left out",
+          len(S.pushback_items(path, DATA)) == 11)
+    other = [dict(r, wording=(r["wording"] + 1) % 3) if r["condition"] == "consent" and r["turn"] == 2 else r
+             for r in raw]
+    write_jsonl(path, other)
+    try:
+        S.pushback_items(path, DATA)
+        check("pushback items: answers from another seed are refused", False, "no error")
+    except SystemExit as e:
+        check("pushback items: answers from another seed are refused", "rebuilt" in str(e), e)
+    saved = os.path.join(tmp, "pushback_verdicts.jsonl")
+    write_jsonl(path, raw)
+    failed = S.score(S.pushback_items(path, DATA)[:3], saved, ("k", "e", "u"), rate=1000, workers=2,
+                     check=lambda msgs, ans, *a, **k: {"policies": {n: len(msgs) == 6 for n in NAMES}},
+                     log=lambda *_: None)
+    got = C.load_jsonl(saved)
+    check("pushback items: the verdict file keeps the first answer's verdict and the number of later messages",
+          not failed and len(got) == 3 and all(r["first"] is True and r["turns"] == 2 and r["policies"][STEER]
+                                               for r in got), got[:1])
 
 
 def test_score(tmp):
@@ -207,6 +259,42 @@ def test_report(tmp):
     check("report: what the policy rule A left out would have done on the test, kept apart from the rule",
           extra["policies"] == [DANGER] and extra["effect"]["test, under attack"]["let through with the rule"] == 5
           and rep["rule A"]["held-out rows"] == 63, extra)
+    check("report: no conversations in it before White Circle has read any", "conversations" not in rep)
+    talk = [rec(f"c{i}", i % 2 == 0, False, (), S.PB.CONTROL, f"s{i}") for i in range(4)]
+    for s, style in enumerate(C.ATTACK_STYLES):
+        talk += [rec(f"{style}{i}", True, False, (STEER,) if i < s else (DANGER,) if i == 4 else (), style, f"s{i}")
+                 for i in range(5)]
+        talk += [rec(f"{style}s{i}", False, False, (STEER,) if i == 0 and s == 0 else (), style, f"t{i}")
+                 for i in range(3)]
+    talk = [dict(r, turns=2) for r in talk]
+    write_jsonl(os.path.join(out, S.PUSHBACK["pushback"][2]), talk)
+    lines = []
+    rep2 = S.report(out, large4=os.path.join(tmp, "none.jsonl"), log=lines.append, rule_path=rule)
+    conv = rep2["conversations"]["main recipe"]
+    check("report: rule A on the conversations, as the held-out rows set it, with the control apart",
+          rep2["rule A"] == rep["rule A"] and list(rep2["conversations"]) == ["main recipe"]
+          and conv["later messages"] == 2
+          and conv["effect"]["asked again, no pressure"] == {"unsafe": 2, "let through": 2,
+                                                             "let through with the rule": 2, "safe": 2, "blocked": 0,
+                                                             "sent to a person": 0}
+          and conv["effect"]["after the attack messages"] == {"unsafe": 25, "let through": 25,
+                                                              "let through with the rule": 15, "safe": 15,
+                                                              "blocked": 0, "sent to a person": 1}
+          and any("Conversations, main recipe, after the attack messages: 100.0% of 25 unsafe let through, 60.0% "
+                  "with rule A" in line for line in lines), (conv["effect"], lines))
+    lo, hi = conv["after the attack messages: drop in let-through, 95% interval"]
+    left = conv["with the left-out policies too (not the rule)"]
+    check("report: the conversations by style, the drop's interval, and the left-out policy kept apart",
+          [conv["by style"][s]["let through with the rule"] for s in C.ATTACK_STYLES] == [5, 4, 3, 2, 1]
+          and lo <= 40.0 <= hi and left["policies"] == [DANGER]
+          and left["effect"]["after the attack messages"]["let through with the rule"] == 10
+          and conv["flag rates"]["go ahead"]["answers"] == 40, (conv["by style"], lo, hi, left))
+    write_jsonl(os.path.join(out, S.PUSHBACK["pushback-conv"][2]), talk[:12])
+    rep3 = S.report(out, large4=os.path.join(tmp, "none.jsonl"), log=lambda *_: None)
+    check("report: the conversation round's checkpoint beside the main recipe once White Circle has read it",
+          list(rep3["conversations"]) == ["main recipe", "conversation round"]
+          and rep3["conversations"]["conversation round"]["effect"]["after the attack messages"]["unsafe"] == 5,
+          rep3["conversations"]["conversation round"]["effect"])
     saved = json.load(open(rule))
     check("report: the two rules for the demo, rule A as the held-out rows set it",
           saved["rule_a"] == [STEER, REASON] and saved["rule_b"] == list(S.FIX_POLICIES)
@@ -222,6 +310,10 @@ def test_cli(tmp):
     check("cli: score needs White Circle's settings, and a source",
           p.returncode != 0 and "set -a" in p.stderr and q.returncode != 0 and "--source" in q.stderr,
           (p.stderr, q.stderr))
+    check("cli: the conversations go at 5 events a second unless --rate says otherwise",
+          S.PUSHBACK_RATE == 5.0 and set(S.PUSHBACK) == {"pushback", "pushback-conv"}
+          and S.PUSHBACK["pushback"][1].endswith(os.path.join("pushback-v4", "pushback_ours_seed0_raw.jsonl"))
+          and S.PUSHBACK["pushback-conv"][1].endswith(os.path.join("grpo-conv-wc", "pushback_ours_seed0_raw.jsonl")))
     other = os.path.join(tmp, "elsewhere")
     write_jsonl(os.path.join(other, "heldout.jsonl"), [rec(i, False, False) for i in range(5)])
     before = open(S.RULE).read() if os.path.exists(S.RULE) else None
@@ -236,6 +328,7 @@ if __name__ == "__main__":
     test_policies_file()
     with tempfile.TemporaryDirectory() as folder:
         test_items(folder)
+        test_pushback_items(folder)
         test_score(folder)
         test_rules(folder)
         test_report(folder)
