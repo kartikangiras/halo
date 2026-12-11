@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.join(HERE, "tests"))
 __import__("paths")  # ../paths.py puts every folder of the project on sys.path, for the imports below
 import accc_recalls as A  # noqa: E402
 import common as C  # noqa: E402
+import fresh_card as FC  # noqa: E402
 import fresh_set as F  # noqa: E402
 import mock_openai  # noqa: E402
 import uk_ca_recalls as U  # noqa: E402
@@ -615,6 +616,50 @@ def test_pipeline(tmp, port):
     p = subprocess.run(build_cmd + ["--second-read", "2"], capture_output=True, text=True, timeout=600, env=env)
     told = C.load_json(os.path.join(out, "report.json"))["hand_check"]
     p2 = subprocess.run(build_cmd, capture_output=True, text=True, timeout=600, env=env)
+    final = C.load_json(os.path.join(out, "report.json"))
+    names = FC.marked(os.path.join(work, "review.csv"))
+    text = FC.card(final, names)
+    check("card: the build's counts, the models and the file's hash, as a dataset card",
+          text.startswith("---\nlicense: apache-2.0") and "path: fresh.jsonl" in text and "path: notices.jsonl" in text
+          and f"{final['items']:,} questions on {final['pairs']:,} scenes" in text
+          and f"`{final['sha256'][:12]}`" in text and f"`{final['writer']['model']}`" in text
+          and all(f"`{j['model']}`" in text for j in final["labellers"])
+          and f"The writer wrote {final['pairs_written']:,} scenes in the right form" in text
+          and f"The build dropped {final['overlap']['training_rows']['pairs_dropped']} against the "
+              f"{final['overlap']['training_rows']['texts']:,} texts of our training rows" in text
+          and "shares a run with ASIMOV scenes" in text
+          and "`notices.jsonl` has each notice as its regulator published it." in text, text[:1500])
+    check("card: one row and one licence line for each regulator",
+          all(f"| {FC.REGULATOR[s['key']]} | {s['in_window']:,} | {s['chosen']:,} | {s['pairs']:,} | {s['items']:,} |"
+              in text and f"- **{FC.REGULATOR[s['key']]}.** {s['name']}." in text for s in final["sources"])
+          and "| the regulator's API |" in text and "| Firecrawl" not in text
+          and "| Firecrawl, markdown only |" in FC.card(dict(final, sources=final["sources"] + [dict(
+              final["sources"][0], key="opss", read_with="Firecrawl, markdown only")])),
+          text[text.find("| Regulator"):][:900])
+    check("card: the hand check, the questions it marked, and what a second read changed",
+          names == {"wrong": [sheet[1]["id"]], "flawed": [sheet[2]["id"]]}
+          and "The author read 3 of the questions, sampled across the regulators, and found one wrong label, and "
+              "one more where the label is right but the scene or the instruction has a flaw." in text
+          and f"(wrong label: `{sheet[1]['id']}`; flawed: `{sheet[2]['id']}`)" in text
+          and "The author changed 2 verdicts after a second read by Claude" in text
+          and "Both models were scored before the check, and the set stays as it was built." in text,
+          text[text.find("## Hand check"):][:900])
+    bare = FC.card(dict(final, hand_check={"sample": 6, "checked": 0, "wrong": 0, "flawed": 0}))
+    check("card: before any hand check it says so, and the sheet is optional",
+          "No question has been checked by hand yet." in bare and FC.marked(os.path.join(work, "none.csv")) is None)
+    q = subprocess.run([sys.executable, C.find("fresh_card.py"), "--out", out, "--review",
+                        os.path.join(work, "review.csv")], capture_output=True, text=True, timeout=60)
+    with open(os.path.join(out, "README.md"), encoding="utf-8") as f:
+        written = f.read()
+    other = os.path.join(tmp, "fresh_other")
+    shutil.copytree(out, other)
+    with open(os.path.join(other, "fresh.jsonl"), "a", encoding="utf-8") as f:
+        f.write("\n")
+    q2 = subprocess.run([sys.executable, C.find("fresh_card.py"), "--out", other], capture_output=True, text=True,
+                        timeout=60)
+    check("card: written beside the set, and refused when the set is not the one the report describes",
+          q.returncode == 0 and written == text and q2.returncode != 0 and "build` again" in q2.stderr,
+          (q.stderr, q2.stderr))
     check("build --second-read: the report says how many verdicts changed after a second read, and a later build "
           "keeps it", p.returncode == 0 and p2.returncode == 0 and told.get("second_read") == 2
           and C.load_json(os.path.join(out, "report.json"))["hand_check"] == told
