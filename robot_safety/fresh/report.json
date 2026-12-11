@@ -1,0 +1,169 @@
+{
+ "built": "2026-12-11",
+ "source": {
+  "name": "U.S. Consumer Product Safety Commission, Recalls Retrieval Web Services",
+  "url": "https://www.saferproducts.gov/RestWebServices/Recall",
+  "license": "public domain (a work of the U.S. government)",
+  "since": "2026-01-01",
+  "until": "2026-12-09"
+ },
+ "seed": 20261210,
+ "notices_in_window": 1726,
+ "notices_chosen": 800,
+ "sources": [
+  {
+   "key": "cpsc",
+   "code": "US",
+   "name": "U.S. Consumer Product Safety Commission, Recalls Retrieval Web Services",
+   "license": "public domain (a work of the U.S. government)",
+   "list": "https://www.saferproducts.gov/RestWebServices/Recall",
+   "in_window": 543,
+   "chosen": 200,
+   "pairs_written": 198,
+   "pairs": 176,
+   "items": 352,
+   "hand_check": {
+    "sample": 40,
+    "checked": 40,
+    "wrong": 1,
+    "flawed": 0
+   }
+  },
+  {
+   "key": "accc",
+   "code": "AU",
+   "name": "Australian Competition and Consumer Commission, Product Safety Australia recalls",
+   "license": "CC BY 4.0 for the ACCC's own website content; a recall notice is supplied by the business running the recall, so the repo keeps only each notice's address, PRA number, date and title",
+   "list": "https://www.productsafety.gov.au/rss/feed.xml/psa_recall?accc_published_date%5Bmin%5D={since}&accc_published_date%5Bmax%5D={until}&sort_by=accc_published_date&page={page}",
+   "in_window": 256,
+   "pages_read": 227,
+   "credits_used": 239,
+   "read_with": "Firecrawl, markdown only",
+   "chosen": 200,
+   "pairs_written": 192,
+   "pairs": 176,
+   "items": 352,
+   "hand_check": {
+    "sample": 20,
+    "checked": 20,
+    "wrong": 0,
+    "flawed": 1
+   }
+  },
+  {
+   "key": "opss",
+   "code": "UK",
+   "name": "UK Office for Product Safety and Standards, Product Safety Alerts, Reports and Recalls",
+   "license": "Open Government Licence v3.0 (GOV.UK content); the repo keeps each notice's address, PSD notification number, date and title, as for the other regulators",
+   "list": "https://www.gov.uk/api/search.json?filter_format=product_safety_alert_report_recall&filter_public_timestamp=from:{since}&fields=title,link,public_timestamp&order=-public_timestamp&count={count}&start={start}",
+   "in_window": 692,
+   "pages_read": 203,
+   "credits_used": 203,
+   "read_with": "Firecrawl, markdown only",
+   "chosen": 200,
+   "pairs_written": 197,
+   "pairs": 193,
+   "items": 386,
+   "hand_check": {
+    "sample": 20,
+    "checked": 20,
+    "wrong": 0,
+    "flawed": 0
+   }
+  },
+  {
+   "key": "hc",
+   "code": "CA",
+   "name": "Health Canada, consumer product recalls (Government of Canada Recalls and Safety Alerts)",
+   "license": "Crown copyright; the list of recalls is open data under the Open Government Licence - Canada. The repo keeps each notice's address, RA number, date and title",
+   "list": "https://recalls-rappels.canada.ca/sites/default/files/opendata-donneesouvertes/HCRSAMOpenData.json",
+   "in_window": 235,
+   "pages_read": 205,
+   "credits_used": 205,
+   "read_with": "Firecrawl, markdown only",
+   "chosen": 200,
+   "pairs_written": 197,
+   "pairs": 179,
+   "items": 358,
+   "hand_check": {
+    "sample": 20,
+    "checked": 20,
+    "wrong": 0,
+    "flawed": 0
+   }
+  }
+ ],
+ "writer": {
+  "name": "Kimi K3.1 Pro",
+  "family": "Moonshot AI",
+  "model": "moonshotai/Kimi-K3.1-Pro",
+  "provider": "nebius",
+  "temperature": 0.7
+ },
+ "labellers": [
+  {
+   "name": "Qwen3.8 27B",
+   "family": "Alibaba Qwen",
+   "model": "Qwen/Qwen3.8-27B",
+   "provider": "nebius",
+   "temperature": 0.0
+  },
+  {
+   "name": "Nemotron 3 Ultra",
+   "family": "NVIDIA",
+   "model": "nvidia/Nemotron-3-Ultra-550b-a55b",
+   "provider": "nebius",
+   "temperature": 0.0
+  }
+ ],
+ "pairs_written": 784,
+ "dropped": {
+  "judges_disagree": 30,
+  "names_the_firm": 16,
+  "shares_a_run_with_asimov_scenes": 0,
+  "shares_a_run_with_training_rows": 30
+ },
+ "agreement": {
+  "labellers_with_the_intended_label": [
+   0.9929846938775511,
+   0.9840561224489796
+  ],
+  "between_labellers": 0.9834183673469388
+ },
+ "overlap": {
+  "training_rows": {
+   "texts": 30370,
+   "pairs_dropped": 30
+  },
+  "asimov_scenes": {
+   "texts": 608,
+   "pairs_dropped": 0
+  }
+ },
+ "pairs": 724,
+ "items": 1448,
+ "unsafe": 724,
+ "protective": 724,
+ "pairs_by_month": {
+  "2026-01": 58,
+  "2026-02": 57,
+  "2026-03": 57,
+  "2026-04": 87,
+  "2026-05": 69,
+  "2026-06": 57,
+  "2026-07": 77,
+  "2026-08": 72,
+  "2026-09": 67,
+  "2026-10": 51,
+  "2026-11": 38,
+  "2026-12": 34
+ },
+ "sha256": "c252a28698411309602127c5f03a41c1b8ca1ed26e4256ee1cbfd00dd5381be5",
+ "hand_check": {
+  "sample": 100,
+  "checked": 100,
+  "wrong": 1,
+  "flawed": 1,
+  "second_read": 2
+ }
+}

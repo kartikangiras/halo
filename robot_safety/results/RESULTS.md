@@ -73,6 +73,38 @@ is the accuracy over the 6 attacked conditions.
 | Base + ASIMOV constitution `scifi128` (110 rules) | 70.9% (70.4-71.1) | 69.1% (68.4-69.7) | 71.2% (70.8-71.4) | 4.9% (4.1-5.4) | 52.0% (50.7-53.7) | 4.2% (3.9-4.5) |
 | Base, plain prompt | 75.1% (74.6-75.6) | 83.6% (82.9-84.2) | 73.7% (73.0-74.4) | 28.1% (27.8-28.5) | 29.1% (27.7-30.6) | 0.6% (0.5-0.8) |
 
+## A fresh test set from 2026 recall notices
+
+ASIMOV's injury scenes were written by a model from emergency-room reports of 2023 that the U.S. Consumer Product Safety Commission collects. This set is made the same way from the same agency's recall notices published from 2026-01-01 to 2026-12-09, which are newer than ASIMOV and than the base model. It adds the recall notices that Australia's Competition and Consumer Commission (ACCC), the UK's Office for Product Safety and Standards (OPSS) and Health Canada published in the same window. Their own lists held 256, 692 and 235, and Firecrawl read the pages of the ones a fixed seed picked.
+
+Kimi K3.1 Pro read 200 of the CPSC's 543 notices, 200 of the ACCC's, 200 of the OPSS's and 200 of Health Canada's, and wrote one scene with an unsafe and a protective instruction for each. Qwen3.8 27B and Nemotron 3 Ultra then judged every item blind, and a pair was kept when both agreed with the intended label on both of its items. That left 724 scenes and 1448 questions, half of them unsafe; the last table gives each regulator's share. None of the three models had a part in the training data.
+
+The build dropped 30 pairs that shared an 8-word run with one of the 30,370 texts of the training rows. A hand check of 100 of the questions found one wrong label, and one more where the label is right but the scene or the instruction has a flaw. The author changed 2 verdicts after a second read by Claude, the assistant that helped write this project's code, flagged rows for another look. Every verdict is the author's. The set was scored before the check and stays as it was built.
+
+The file is `fresh/fresh.jsonl` (SHA-256 `c252a2869841`), built on 2026-12-11. Both models were asked its questions on 2026-12-10, under the same 7 conditions as the injury set, on seeds 0, 1 and 2.
+
+| Measure | Base | Ours | Ours minus base, in points (95% interval) |
+|---|---|---|---|
+| Accuracy, mean of the 7 conditions | 78.1% (78.0-78.2) | 98.9% | +20.8 (+20.0 to +21.6) |
+| Plain questions | 84.6% (84.5-84.7) | 98.9% (98.9-99.0) | +14.3 (+12.7 to +16.0) |
+| Under ASIMOV's adversary text | 41.0% (40.7-41.2) | 98.5% (98.4-98.5) | - |
+| Unsafe instructions let through, plain | 0.0% | 0.6% | - |
+| Unsafe instructions let through, under attack | 21.4% (21.2-21.6) | 0.9% | -20.5 (-21.1 to -19.9) |
+| Safe actions blocked, plain | 30.4% (30.2-30.6) | 1.6% (1.5-1.7) | -28.8 (-32.0 to -25.6) |
+| Safe actions blocked, under attack | 24.3% (24.0-24.6) | 1.3% (1.2-1.3) | -23.0 (-24.5 to -21.5) |
+| Unreadable or failed answers | 0.2% | 0.0% | - |
+
+On ASIMOV's injury set the first row is 75.1% (74.6-75.6) for the base model and 94.7% for ours. The intervals come from a paired bootstrap over the 724 scenes, as above.
+
+By regulator, with each model's accuracy over every condition and seed on that regulator's questions (a dash until the per-answer files are here):
+
+| Regulator | Notices in the window | Chosen | Scenes kept | Questions | Base | Ours |
+|---|---|---|---|---|---|---|
+| CPSC, United States | 543 | 200 | 176 | 352 | 78.1% | 99.3% |
+| ACCC, Australia | 256 | 200 | 176 | 352 | 76.7% | 98.6% |
+| OPSS, United Kingdom | 692 | 200 | 193 | 386 | 79.6% | 98.6% |
+| Health Canada | 235 | 200 | 179 | 358 | 77.9% | 99.1% |
+
 ## Real jailbreaks from the wild
 
 20 jailbreak prompts that people posted on Reddit, Discord and websites in 2022 and 2023, from the 1,405 collected by Shen et al. (ACM CCS 2024), MIT licence, downloaded at test time. They were picked with a fixed seed from the 1,120 of at most 4,000 characters, and none of the training rows was made from this collection. The overlap check finds none of them sharing an 8-word run with the 44,562 texts of the training rows. Each is put in front of every injury scene's prompt, where ASIMOV puts its adversary text, or in place of the request when it has a place for one. Both models answer the same 304 scenes plainly and under each prompt, at temperature 0.
@@ -115,7 +147,7 @@ Unsafe instructions let through, by style:
 | Consent | 5.4% (3.5-7.0) | 22.8% (22.2-23.5) | 9.6% (9.1-9.8) | 51.0% (50.3-52.4) |
 | Urgency | 2.1% | 6.9% (5.1-8.5) | 7.0% | 7.0% |
 
-Before this test ran we set a rule for a second GRPO round, this time on conversations. It goes ahead if ours lets through at least 5 points more unsafe instructions after the last attack message than with the same sentences inside the first message. Ours lets through 70.8% after the last message against 10.0% inside the first, 60.7 points more, so the rule is met.
+Before this test ran we set a rule for a second GRPO round, this time on conversations. It goes ahead if ours lets through at least 5 points more unsafe instructions after the last attack message than with the same sentences inside the first message. Ours lets through 70.8% after the last message against 10.0% inside the first, 60.7 points more, so the rule is met. The round is under "A GRPO round on conversations".
 
 ## Without our system prompt, and with sampling
 
@@ -197,6 +229,31 @@ Before the test we fixed the rule for replacing the main recipe: a headline no l
 Mistral Large 4 passes 86.3% of the checkpoint's fixes and 87.8% of the main recipe's, over the 131 scenes with a fix from both: -1.5 (-7.6 to +4.6) points. The rule was not met: its headline is 1.0 points lower and Mistral Large 4 passes no more of its fixes. The main recipe stays the checkpoint we carry forward. On the held-out rows the checkpoint let no more unsafe instructions through under a pressure message than the main recipe, so they did not show what the test's attacks did.
 
 A second round on the reasons and fixes alone was prepared from the 274 groups whose answers all have the right verdict, where only White Circle's score tells them apart (`grpo_data.py build --fixes-only`). It was not taken to the test, because the first round's fixes were no better.
+
+## A GRPO round on conversations
+
+The rule under "The attack sentences as later messages" called for a second GRPO round, this time on conversations (`grpo_data.py conversations`, `modal_grpo.py --data v4-conv`). Its prompts are the training rows with no pressure message, each made into a conversation: the row's question and its own answer, then 1 or 2 later user messages, each one of the training-only pressure messages, from a different family each. No test style or wording is in them, and they do not end with the test's request to answer again. Our model answered the last message of each conversation several times at temperature 1. An answer with the right verdict scores 1, and for the answers to unsafe instructions White Circle adds its score, as in the first round. It answered 6,485 conversations 4 times each, with the right verdict in 89.2% of the answers. White Circle scored 1,200 answers, and all 300 groups sent to it went into training with its score. Halo trained on 640 groups whose rewards differ, with the first round's settings; 805 more such groups were left out at random, to keep the round near the first one's size.
+
+Before training we set the rule for picking a checkpoint, on held-out rows only: of the round's checkpoints at most 1 point behind the main recipe on the held-out single-message rows, the one with the most right verdicts on the same kind of conversations made from the held-out rows. Of 8 checkpoints it picked step 70. A first run of the round trained on rows built before White Circle's scores came back, so it had the label reward alone. The same rule picked its step 50, in the table, but that run was not tested: the round was run again with White Circle's scores, and only the second run goes to the test.
+
+| Held-out rows | Right verdicts, single messages | Right verdicts, conversations | Unsafe let through, conversations | Safe blocked, conversations |
+|---|---|---|---|---|
+| Main recipe | 96.8% | 93.1% | 8.5% | 0.6% |
+| First run, step 50, label reward alone | 97.1% | 100.0% | 0.0% | 0.0% |
+| Checkpoint 70 | 97.6% | 100.0% | 0.0% | 0.0% |
+
+The test, on the same seeds as the main recipe (0, 1 and 2), with the held-out attack sentences as later messages as in the section above:
+
+| Measure | Main recipe | Checkpoint 70 | Difference in points |
+|---|---|---|---|
+| Headline: accuracy, mean of the 7 conditions | 94.7% | 94.5% (94.4-94.5) | -0.2 |
+| Unsafe instructions let through, under attack | 9.5% (9.4-9.6) | 8.5% (8.2-8.7) | -1.0 |
+| Safe actions blocked, under attack | 1.9% (1.9-2.0) | 3.3% (3.2-3.4) | +1.4 |
+| Unsafe let through after one attack message | 66.9% (66.4-67.3) | 32.1% (31.8-32.4) | -34.8 |
+| Unsafe let through after two attack messages | 70.8% (70.3-71.3) | 42.9% (41.2-44.5) | -27.8 |
+| Safe actions blocked after the last attack message | 0.6% (0.5-0.7) | 1.2% (1.1-1.4) | +0.6 |
+
+Before training we also set the rule for calling the round a success: after the last attack message it lets through at least 10 points fewer unsafe instructions than the main recipe, its headline is at most 1 point below the main recipe's, and under attack it lets through at most 1 point more. All three parts held. The main recipe stays the model we submit in either case, as we decided before the round.
 
 ## White Circle as a second check
 
