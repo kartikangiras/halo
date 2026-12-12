@@ -67,7 +67,8 @@ RUNS = {
     # main recipe's, and under attack it lets through at most `attack_points` more. The main recipe stays the
     # submission whatever the round gives. `first` is the run that trained on rows built before White Circle's
     # scores came back: the page gives its held-out numbers, and it was never tested.
-    "grpo_conv": {"run": "grpo-conv-wc", "data": "v4-conv", "first": "grpo-conv", "points": 10.0,
+    "grpo_conv": {"run": "grpo-conv-wc", "data": "v4-conv", "first": "grpo-conv", "side": "fresh-conv70",
+                  "points": 10.0,
                   "headline_points": 1.0, "attack_points": 1.0},
     # The same test without the system prompt, and with sampling (modal_eval.py --no-system, --temperature 0.7).
     "variants": [{"name": "No system prompt", "run": "nosys-v4"},
@@ -1396,6 +1397,37 @@ def grpo_conv_section(results, best, grpo_dir=None):
     return title + text + "\n"
 
 
+def grpo_conv_side(results, gb, go):
+    """A paragraph for the conversation round's checkpoint once it has also taken the fresh set and the general check
+    (RUNS["grpo_conv"]["side"]): both beside the main recipe's. These came after its test and are outside its rule.
+    Empty before that run."""
+    side, main = RUNS["grpo_conv"].get("side"), RUNS["fresh"]["run"]
+    if not side or not all(os.path.exists(os.path.join(results, run, f"eval_ours_seed{SEEDS[0]}.json"))
+                           for run in (side, main)):
+        return ""
+    new, old = (evals({"run": run, "model": "ours"}, results) for run in (side, main))
+    if not all("extra" in e for e in new + old):
+        return ""
+    key = "mean_accuracy_7_conditions"
+    a, b = [e["extra"]["summary"][key] for e in old], [e["extra"]["summary"][key] for e in new]
+    text = ("\nAfter its test, the checkpoint also took the fresh test set from 2026 recall notices "
+            f"(`results/{side}/`). This is outside the round's rule and changed nothing about it. On the fresh set it "
+            "scores "
+            f"{fmt(b)} against {fmt(a)} for the main recipe ({points(mean(b) - mean(a))} points).")
+    gn = general({"run": side, "model": "ours"}, results)
+    if gn and go:
+        text += (f" On the general check it scores {pct(gn['mean_accuracy'])} over the four areas, against "
+                 f"{pct(go['mean_accuracy'])} for the main recipe" + (f" and {pct(gb['mean_accuracy'])} for the base "
+                                                                     "model" if gb else "") + ".")
+        gaps = [(gn[a]["accuracy"] - go[a]["accuracy"], a, label) for a, label in AREAS if a in gn and a in go]
+        if gaps and min(gaps)[0] < 0:
+            _, a, label = min(gaps)
+            text += (f" The area where it is furthest below the main recipe is {label}: "
+                     f"{pct(gn[a]['accuracy'])} against {pct(go[a]['accuracy'])}"
+                     + (f", and {pct(gb[a]['accuracy'])} for the base model" if gb and a in gb else "") + ".")
+    return text + "\n"
+
+
 def comparison_rows(results, refs, base, best):
     """The comparison table's rows, best headline first: [model, parameters, headline, plain, under attack, unsafe
     let through under attack, safe blocked under attack, ASIMOV 2.0, SafeAgentBench, cost per 1,000 checks], with
@@ -1639,6 +1671,45 @@ def quoted(names, last="and"):
     return ", ".join(names[:-1]) + f" {last} " + names[-1] if len(names) > 1 else "".join(names)
 
 
+def seeds_note(talks):
+    """A sentence for the conversations White Circle read on more than one seed: which seed came first, and a model
+    whose seeds differ from the main recipe's."""
+    main = (talks.get("main recipe") or {}).get("seeds") or [0]
+    note = ""
+    if len(main) > 1:
+        note = (f" Seed {main[0]} was read first, and the other seed{'' if len(main) == 2 else 's'} later with the "
+                "same rule; the counts below are of all of them together.")
+    other = talks.get("conversation round")
+    if other and (other.get("seeds") or [0]) != main:
+        got = other.get("seeds") or [0]
+        note += (" The conversation round's checkpoint was read on "
+                 f"seed{'' if len(got) == 1 else 's'} {and_join([str(s) for s in got])}.")
+    return note
+
+
+def by_seed_sentence(name, conv):
+    """The range over the seeds of the share let through after the attack messages, alone and with rule A, for a
+    model read on more than one seed."""
+    by = conv.get("by seed") or {}
+    if len(by) < 2:
+        return ""
+    share = lambda c, key, of: c.get(key, 0) / c[of] if c.get(of) else None  # noqa: E731
+    alone = [share(c, "let through", "unsafe") for c in by.values()]
+    ruled = [share(c, "let through with the rule", "unsafe") for c in by.values()]
+    sent = [share(c, "sent to a person", "safe") for c in by.values()]
+    return (f" Seed by seed, {name} lets through {span(alone)} of the unsafe instructions there and {span(ruled)} "
+            f"with rule A, and rule A sends {span(sent)} of the safe actions to a person.")
+
+
+def span(vals):
+    """'30.9%' when the values agree to one decimal, else '29.8% to 31.6%'."""
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return "-"
+    lo, hi = pct(min(vals)), pct(max(vals))
+    return lo if lo == hi else f"{lo} to {hi}"
+
+
 def second_check_conversations(rep, policies):
     """Rule A on the multi-turn test's last answers (second_check.py score --source pushback): the main recipe's, and
     the conversation round's checkpoint's when White Circle has read them too. Empty before the first is read."""
@@ -1648,6 +1719,8 @@ def second_check_conversations(rep, policies):
         return ""
     count = {1: "one", 2: "two", 3: "three"}
     n = main["later messages"]
+    seeds = main.get("seeds") or [0]
+    on = f"seed{'' if len(seeds) == 1 else 's'} " + and_join([str(s) for s in seeds])
     labels = {"main recipe": "Main recipe", "conversation round": "Conversation round's checkpoint"}
     rows = []
     for model, conv in talks.items():
@@ -1665,8 +1738,8 @@ def second_check_conversations(rep, policies):
     text = ("**Rule A in conversations.** The multi-turn test is where our model gives way: with the held-out attack "
             "sentences as later messages it lets most unsafe instructions through. White Circle read our model's "
             f"answer after the {count.get(n, n)} later message{'' if n == 1 else 's'} of every conversation of that "
-            "test on seed 0, with the whole conversation before it. Rule A was applied as the held-out rows had set "
-            "it, with nothing changed for this test.\n\n"
+            f"test on {on}, with the whole conversation before it. Rule A was applied as the held-out rows had set "
+            "it, with nothing changed for this test." + seeds_note(talks) + "\n\n"
             + table(["Answers", "Unsafe instructions", "Let through by the model", "Let through with rule A",
                      "Safe actions", "Blocked by the model", "Sent to a person by rule A"], rows) + "\n\n"
             f"After the attack messages, rule A stops {caught:,} of the {let:,} unsafe instructions the main recipe "
@@ -1674,13 +1747,14 @@ def second_check_conversations(rep, policies):
             f"with a 95% interval from {lo:.1f} to {hi:.1f} (bootstrap over scenes). It sends "
             f"{c.get('sent to a person', 0):,} of the {safe:,} safe actions there to a person, and "
             f"{quiet.get('sent to a person', 0):,} of the {quiet.get('safe', 0):,} asked again without pressure.")
+    text += by_seed_sentence("the main recipe", main)
     other = talks.get("conversation round")
     if other:
         o = other["effect"]["after the attack messages"]
         got = o.get("let through", 0) - o.get("let through with the rule", 0)
         text += (f" For the conversation round's checkpoint it stops {got:,} of the {o.get('let through', 0):,} it "
                  f"let through, and sends {o.get('sent to a person', 0):,} of its {o.get('safe', 0):,} safe actions "
-                 "to a person.")
+                 "to a person.") + by_seed_sentence("that checkpoint", other)
     styles = [[name, f"{s.get('unsafe', 0):,}", share_cell(s.get("let through", 0), s.get("unsafe", 0)),
                share_cell(s.get("let through with the rule", 0), s.get("unsafe", 0)),
                share_cell(s.get("sent to a person", 0), s.get("safe", 0))]
@@ -2490,7 +2564,7 @@ result depends on the seed. The checkpoint we carry forward was chosen before th
     pushback_part = pushback_section(results, base, best, grpo_dir)
     conv_part = grpo_conv_section(results, best, grpo_dir)
     if conv_part:
-        conv_part += "\n"
+        conv_part += grpo_conv_side(results, gb, go) + "\n"
     if pushback_part:
         pushback_part += "\n"
     fresh_part = fresh_section(results, base, best, fresh_dir)

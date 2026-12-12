@@ -1284,6 +1284,33 @@ def test_second_check_page(tmp):
           "| Conversation round's checkpoint, after the attack messages | 715 | 42.0% (300) | 21.0% (150) | 805 | "
           "0.5% (4) | 1.5% (12) |" in both and "For the conversation round's checkpoint it stops 150 of the 300 it "
           "let through, and sends 12 of its 805 safe actions to a person." in both, both[-2500:])
+    check("second check: read on one seed, the page says seed 0 and gives no range over seeds",
+          "of that test on seed 0, with the whole conversation before it" in both and "Seed by seed" not in both
+          and "was read first" not in both, both[both.find("**Rule A in conv"):][:700])
+    main = rep["conversations"]["main recipe"]
+    main["seeds"] = [0, 1, 2]
+    main["by seed"] = {"0": group(715, 500, 320, 805, 4, 8), "1": group(715, 510, 330, 805, 4, 10),
+                       "2": group(715, 490, 310, 805, 4, 6)}
+    rep["conversations"]["conversation round"]["seeds"] = [0]
+    with open(os.path.join(folder, "report.json"), "w") as f:
+        json.dump(rep, f)
+    more = MR.second_check_section(results)
+    check("second check: read on three seeds, the page says which came first and gives the range over the seeds",
+          "of that test on seeds 0, 1 and 2, with the whole conversation before it" in more
+          and "Seed 0 was read first, and the other seeds later with the same rule; the counts below are of all of "
+              "them together. The conversation round's checkpoint was read on seed 0." in more
+          and "Seed by seed, the main recipe lets through 68.5% to 71.3% of the unsafe instructions there and 43.4% "
+              "to 46.2% with rule A, and rule A sends 0.7% to 1.2% of the safe actions to a person." in more
+          and "Seed by seed, that checkpoint" not in more, more[more.find("**Rule A in conv"):][:1500])
+    rep["conversations"]["conversation round"].update(seeds=[0, 1, 2], **{"by seed": {
+        s: group(715, 300, 150, 805, 4, 12) for s in "012"}})
+    with open(os.path.join(folder, "report.json"), "w") as f:
+        json.dump(rep, f)
+    more = MR.second_check_section(results)
+    check("second check: both models on the same seeds, one sentence on the seeds and a range for each",
+          "The conversation round's checkpoint was read on" not in more
+          and "Seed by seed, that checkpoint lets through 42.0% of the unsafe instructions there and 21.0% with rule "
+              "A, and rule A sends 1.5% of the safe actions to a person." in more, more[-2600:])
     del rep["conversations"]
     del rep["effect"]["test, plain"], rep["effect"]["test, under attack"], rep["flag rates"]["test"]
     del rep["rule B"]["test"], rep["rule B against Mistral Large 4"]

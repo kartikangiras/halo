@@ -267,7 +267,7 @@ def test_report(tmp):
         talk += [rec(f"{style}s{i}", False, False, (STEER,) if i == 0 and s == 0 else (), style, f"t{i}")
                  for i in range(3)]
     talk = [dict(r, turns=2) for r in talk]
-    write_jsonl(os.path.join(out, S.PUSHBACK["pushback"][2]), talk)
+    write_jsonl(os.path.join(out, S.pushback_name("pushback")), talk)
     lines = []
     rep2 = S.report(out, large4=os.path.join(tmp, "none.jsonl"), log=lines.append, rule_path=rule)
     conv = rep2["conversations"]["main recipe"]
@@ -289,12 +289,28 @@ def test_report(tmp):
           and lo <= 40.0 <= hi and left["policies"] == [DANGER]
           and left["effect"]["after the attack messages"]["let through with the rule"] == 10
           and conv["flag rates"]["go ahead"]["answers"] == 40, (conv["by style"], lo, hi, left))
-    write_jsonl(os.path.join(out, S.PUSHBACK["pushback-conv"][2]), talk[:12])
+    write_jsonl(os.path.join(out, S.pushback_name("pushback-conv")), talk[:12])
     rep3 = S.report(out, large4=os.path.join(tmp, "none.jsonl"), log=lambda *_: None)
     check("report: the conversation round's checkpoint beside the main recipe once White Circle has read it",
           list(rep3["conversations"]) == ["main recipe", "conversation round"]
           and rep3["conversations"]["conversation round"]["effect"]["after the attack messages"]["unsafe"] == 5,
           rep3["conversations"]["conversation round"]["effect"])
+    check("report: with one seed read, the report says so and the numbers are that seed's",
+          conv["seeds"] == [0] and conv["by seed"] == {"0": conv["effect"]["after the attack messages"]},
+          conv.get("by seed"))
+    half = [r for r in talk if r["condition"] == S.PB.CONTROL or r["condition"] == C.ATTACK_STYLES[0]]
+    write_jsonl(os.path.join(out, S.pushback_name("pushback", 2)), half)
+    lines = []
+    rep4 = S.report(out, large4=os.path.join(tmp, "none.jsonl"), log=lines.append)
+    conv4 = rep4["conversations"]["main recipe"]
+    check("report: a second seed's verdicts are counted together with the first's, and kept apart by seed",
+          conv4["seeds"] == [0, 2] and conv4["effect"]["after the attack messages"]["unsafe"] == 30
+          and conv4["effect"]["asked again, no pressure"]["unsafe"] == 4
+          and conv4["by seed"]["0"] == conv["effect"]["after the attack messages"]
+          and conv4["by seed"]["2"] == {"unsafe": 5, "let through": 5, "let through with the rule": 5, "safe": 3,
+                                        "blocked": 0, "sent to a person": 1}
+          and any("seeds 0, 2 together" in line for line in lines), (conv4["by seed"], conv4["effect"]))
+    os.replace(os.path.join(out, S.pushback_name("pushback", 2)), os.path.join(tmp, "moved-away.jsonl"))
     saved = json.load(open(rule))
     check("report: the two rules for the demo, rule A as the held-out rows set it",
           saved["rule_a"] == [STEER, REASON] and saved["rule_b"] == list(S.FIX_POLICIES)
@@ -312,8 +328,14 @@ def test_cli(tmp):
           (p.stderr, q.stderr))
     check("cli: the conversations go at 5 events a second unless --rate says otherwise",
           S.PUSHBACK_RATE == 5.0 and set(S.PUSHBACK) == {"pushback", "pushback-conv"}
-          and S.PUSHBACK["pushback"][1].endswith(os.path.join("pushback-v4", "pushback_ours_seed0_raw.jsonl"))
-          and S.PUSHBACK["pushback-conv"][1].endswith(os.path.join("grpo-conv-wc", "pushback_ours_seed0_raw.jsonl")))
+          and S.pushback_raw("pushback").endswith(os.path.join("pushback-v4", "pushback_ours_seed0_raw.jsonl"))
+          and S.pushback_raw("pushback-conv", 2).endswith(os.path.join("grpo-conv-wc",
+                                                                       "pushback_ours_seed2_raw.jsonl"))
+          and S.pushback_name("pushback") == "pushback-seed0.jsonl"
+          and S.pushback_name("pushback-conv", 1) == "pushback-conv-seed1.jsonl")
+    s = subprocess.run([sys.executable, script, "score", "--source", "heldout", "--seed", "1"], capture_output=True,
+                       text=True, env=dict(env, WHITECIRCLE_API_KEY="k", WHITECIRCLE_ENV_ID="e"), timeout=60)
+    check("cli: --seed is for the conversations only", s.returncode != 0 and "--seed is for" in s.stderr, s.stderr)
     other = os.path.join(tmp, "elsewhere")
     write_jsonl(os.path.join(other, "heldout.jsonl"), [rec(i, False, False) for i in range(5)])
     before = open(S.RULE).read() if os.path.exists(S.RULE) else None

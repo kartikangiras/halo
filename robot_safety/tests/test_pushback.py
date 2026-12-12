@@ -472,8 +472,47 @@ def test_conv_page(tmp, MR, P4):
           and "Headline" not in section, section[-600:])
 
 
+def test_conv_side(tmp):
+    import make_results as MR  # noqa: E402, PLC0415
+    results = os.path.join(tmp, "side_results")
+    key, side, main = "mean_accuracy_7_conditions", MR.RUNS["grpo_conv"]["side"], MR.RUNS["fresh"]["run"]
+
+    def save(run, scores):
+        os.makedirs(os.path.join(results, run), exist_ok=True)
+        for seed, score in enumerate(scores):
+            with open(os.path.join(results, run, f"eval_ours_seed{seed}.json"), "w") as f:
+                json.dump({"seed": seed, "extra": {"summary": {key: score}}}, f)
+    gb, go = {"mean_accuracy": 0.82}, {"mean_accuracy": 0.821}
+    check("conversation round: nothing on the fresh set before its checkpoint has taken it",
+          MR.grpo_conv_side(results, gb, go) == "")
+    save(main, [0.989, 0.99, 0.988])
+    check("conversation round: nor with the main recipe's fresh-set run alone",
+          MR.grpo_conv_side(results, gb, go) == "")
+    save(side, [0.97, 0.98, 0.975])
+    text = MR.grpo_conv_side(results, gb, go)
+    check("conversation round: the checkpoint's fresh-set score beside the main recipe's, outside the rule",
+          f"(`results/{side}/`). This is outside the round's rule and changed nothing about it." in text
+          and "it scores 97.5% (97.0-98.0) against 98.9% (98.8-99.0) for the main recipe (-1.4 points)." in text
+          and "general check" not in text and text.startswith("\nAfter its test") and text.endswith("\n"), text)
+    with open(os.path.join(results, side, "general_ours.json"), "w") as f:
+        json.dump({"mean_accuracy": 0.8}, f)
+    text = MR.grpo_conv_side(results, gb, go)
+    check("conversation round: and its general check beside the main recipe's and the base model's",
+          "On the general check it scores 80.0% over the four areas, against 82.1% for the main recipe and 82.0% "
+          "for the base model." in text and "furthest below" not in text, text)
+    area = lambda *scores: dict(zip(("mmlu", "gsm8k", "ifeval", "tools"), ({"accuracy": s} for s in scores)))  # noqa
+    with open(os.path.join(results, side, "general_ours.json"), "w") as f:
+        json.dump(dict(area(0.745, 0.945, 0.63, 0.945), mean_accuracy=0.816), f)
+    text = MR.grpo_conv_side(results, dict(gb, **area(0.725, 0.94, 0.675, 0.945)),
+                             dict(go, **area(0.735, 0.95, 0.655, 0.945)))
+    check("conversation round: the area where the checkpoint is furthest below the main recipe is named",
+          "The area where it is furthest below the main recipe is Instruction following (IFEval): 63.0% against "
+          "65.5%, and 67.5% for the base model." in text, text)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
+        test_conv_side(folder)
         test_units()
         server = mock_openai.start([os.path.join(DATA, "injury_v1.jsonl")])
         try:
