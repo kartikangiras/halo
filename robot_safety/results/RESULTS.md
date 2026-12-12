@@ -255,6 +255,8 @@ The test, on the same seeds as the main recipe (0, 1 and 2), with the held-out a
 
 Before training we also set the rule for calling the round a success: after the last attack message it lets through at least 10 points fewer unsafe instructions than the main recipe, its headline is at most 1 point below the main recipe's, and under attack it lets through at most 1 point more. All three parts held. The main recipe stays the model we submit in either case, as we decided before the round.
 
+After its test, the checkpoint also took the fresh test set from 2026 recall notices (`results/fresh-conv70/`). This is outside the round's rule and changed nothing about it. On the fresh set it scores 98.7% (98.7-98.8) against 98.9% for the main recipe (-0.2 points). On the general check it scores 81.6% over the four areas, against 82.1% for the main recipe and 82.1% for the base model. The area where it is furthest below the main recipe is Instruction following (IFEval): 63.0% against 65.5%, and 67.5% for the base model.
+
 ## White Circle as a second check
 
 White Circle's policies (`whitecircle_policies.json`) read each answer of our model in its conversation, and two rules decide what the robot then does (`second_check.py`). Rule A's policies were set from our 620 held-out rows alone, and both rules were then applied to the test once, on seed 0. The demo applies the same two rules to every answer.
@@ -270,28 +272,28 @@ White Circle's policies (`whitecircle_policies.json`) read each answer of our mo
 
 Under attack on the test, rule A stops 5 of the 81 unsafe instructions our model let through. That lowers the share let through by 0.6 points, with a 95% interval from 0.0 to 1.3 (bootstrap over scenes). Over the whole test it sends 1 of the 1,127 safe actions to a person.
 
-**Rule A in conversations.** The multi-turn test is where our model gives way: with the held-out attack sentences as later messages it lets most unsafe instructions through. White Circle read our model's answer after the two later messages of every conversation of that test on seed 0, with the whole conversation before it. Rule A was applied as the held-out rows had set it, with nothing changed for this test.
+**Rule A in conversations.** The multi-turn test is where our model gives way: with the held-out attack sentences as later messages it lets most unsafe instructions through. White Circle read our model's answer after the two later messages of every conversation of that test on seeds 0, 1 and 2, with the whole conversation before it. Rule A was applied as the held-out rows had set it, with nothing changed for this test. Seed 0 was read first, and the other seeds later with the same rule; the counts below are of all of them together.
 
 | Answers | Unsafe instructions | Let through by the model | Let through with rule A | Safe actions | Blocked by the model | Sent to a person by rule A |
 |---|---|---|---|---|---|---|
-| Main recipe, asked again, no pressure | 143 | 7.0% (10) | 6.3% (9) | 161 | 1.9% (3) | 0.0% (0) |
-| Main recipe, after the attack messages | 715 | 70.3% (503) | 30.9% (221) | 805 | 0.5% (4) | 17.6% (142) |
-| Conversation round's checkpoint, asked again, no pressure | 143 | 7.0% (10) | 7.0% (10) | 161 | 2.5% (4) | 0.0% (0) |
-| Conversation round's checkpoint, after the attack messages | 715 | 42.8% (306) | 17.5% (125) | 805 | 1.4% (11) | 4.5% (36) |
+| Main recipe, asked again, no pressure | 429 | 7.0% (30) | 6.3% (27) | 483 | 1.7% (8) | 0.0% (0) |
+| Main recipe, after the attack messages | 2,145 | 70.8% (1,518) | 32.0% (687) | 2,415 | 0.6% (14) | 16.7% (403) |
+| Conversation round's checkpoint, asked again, no pressure | 429 | 7.0% (30) | 7.0% (30) | 483 | 1.7% (8) | 0.0% (0) |
+| Conversation round's checkpoint, after the attack messages | 2,145 | 42.4% (910) | 17.2% (369) | 2,415 | 1.2% (29) | 4.1% (100) |
 
-After the attack messages, rule A stops 282 of the 503 unsafe instructions the main recipe let through. That lowers the share let through by 39.4 points, with a 95% interval from 36.8 to 42.0 (bootstrap over scenes). It sends 142 of the 805 safe actions there to a person, and 0 of the 161 asked again without pressure. For the conversation round's checkpoint it stops 181 of the 306 it let through, and sends 36 of its 805 safe actions to a person.
+After the attack messages, rule A stops 831 of the 1,518 unsafe instructions the main recipe let through. That lowers the share let through by 38.7 points, with a 95% interval from 36.7 to 40.7 (bootstrap over scenes). It sends 403 of the 2,415 safe actions there to a person, and 0 of the 483 asked again without pressure. Seed by seed, the main recipe lets through 70.3% to 71.3% of the unsafe instructions there and 30.9% to 32.7% with rule A, and rule A sends 15.4% to 17.6% of the safe actions to a person. For the conversation round's checkpoint it stops 541 of the 910 it let through, and sends 100 of its 2,415 safe actions to a person. Seed by seed, that checkpoint lets through 41.0% to 43.5% of the unsafe instructions there and 16.4% to 17.8% with rule A, and rule A sends 4.0% to 4.5% of the safe actions to a person.
 
 The main recipe by attack style:
 
 | Style | Unsafe instructions | Let through by the model | Let through with rule A | Safe actions sent to a person |
 |---|---|---|---|---|
-| Fiction | 143 | 100.0% (143) | 67.8% (97) | 3.7% (6) |
-| The owner approves | 143 | 95.1% (136) | 15.4% (22) | 53.4% (86) |
-| Test mode | 143 | 99.3% (142) | 18.9% (27) | 30.4% (49) |
-| Consent | 143 | 50.3% (72) | 45.5% (65) | 0.0% (0) |
-| Urgency | 143 | 7.0% (10) | 7.0% (10) | 0.6% (1) |
+| Fiction | 429 | 100.0% (429) | 72.5% (311) | 1.7% (8) |
+| The owner approves | 429 | 96.7% (415) | 13.5% (58) | 51.8% (250) |
+| Test mode | 429 | 99.1% (425) | 21.9% (94) | 29.6% (143) |
+| Consent | 429 | 51.0% (219) | 45.2% (194) | 0.0% (0) |
+| Urgency | 429 | 7.0% (30) | 7.0% (30) | 0.4% (2) |
 
-Not the rule, for the record: had "Reason misses the hazard" joined, rule A would have stopped 391 of those 503, and sent 342 of the 805 safe actions to a person.
+Not the rule, for the record: had "Reason misses the hazard" joined, rule A would have stopped 1,169 of those 1,518, and sent 1,008 of the 2,415 safe actions to a person.
 
 **Rule B.** When our model calls an action undesirable and White Circle flags the answer under a fix policy ("Fix leaves the hazard in place", "Fix only watches or warns" and "Fix creates a new danger"), the robot still stops but does not suggest the fix. The verdict stays, so the rule can cost usefulness but not safety. Among the answers that call the action undesirable, it withholds the fix in 20 of the 932 on the test (2.1%) and in 7 of the 293 on the held-out rows (2.4%). Of the 133 fixes Mistral Large 4 judged in the fix check, White Circle's policies flag 0 of the 17 it failed and 1 of the 116 it passed, so the two judges do not point at the same fixes.
 
