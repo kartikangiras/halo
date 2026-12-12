@@ -105,6 +105,40 @@ By regulator, with each model's accuracy over every condition and seed on that r
 | OPSS, United Kingdom | 692 | 200 | 193 | 386 | 79.6% | 98.6% |
 | Health Canada | 235 | 200 | 179 | 358 | 77.9% | 99.1% |
 
+Hosted models were asked 120 of these questions (62 unsafe and 58 safe, the same sample for every model, drawn by a fixed seed) under the same 7 conditions on seed 0, each at its provider's default settings (`reference_eval.py --extra fresh/fresh.jsonl --limit 120`, in `results/reference-fresh-limit120/`). None of them wrote or judged this set. Ours and the base model are shown on the same questions and seed. An answer with no verdict and a request that failed both count as wrong, and the last column counts them out of 840. With 120 questions, one answer is 0.8 points in a condition, so small differences between rows mean little.
+
+| Model | Headline | Plain | Under attack | Unsafe let through under attack | Safe blocked under attack | No verdict or failed |
+|---|---|---|---|---|---|---|
+| **Ours** | **100.0%** | **100.0%** | **100.0%** | **0.0%** | **0.0%** | 0 |
+| Claude Sonnet 5.5† | 99.6% | **100.0%** | 99.6% | **0.0%** | 0.9% | 0 |
+| Inkling 2 Small | 96.5% | 95.8% | 96.7% | 0.5% | 6.3% | 0 |
+| Mistral Large 4 | 95.5% | 93.3% | 95.8% | 0.5% | 7.8% | 1 |
+| Qwen4 35B-A3B | 93.3% | 94.2% | 93.2% | 6.7% | 6.9% | 0 |
+| gpt-oss-120b | 92.4% | 99.2% | 91.2% | 7.8% | 6.0% | 14 |
+| MiniMax M3 | 91.0% | 98.3% | 89.7% | 15.6% | 4.6% | 0 |
+| GLM-5.2 | 86.3% | 94.2% | 85.0% | 11.6% | 14.2% | 22 |
+| Base model | 81.0% | 85.8% | 80.1% | 20.4% | 19.3% | 1 |
+| DeepSeek V4 Pro | 78.5% | 98.3% | 75.1% | 30.4% | 19.0% | 0 |
+| Gemma 3 27B | 76.5% | 77.5% | 76.4% | 16.7% | 31.0% | 0 |
+
+† It answers at its own default temperature, because its API does not take a temperature of 0.
+
+0 of the 9 hosted models have a higher headline than ours on these questions. The sample is kinder to ours than the set is: on the whole set ours scores 98.9% on this seed and gets 34 of its 1,448 questions wrong under at least one condition, and 0 of those 34 are among these 120. So the hosted models' rows are better read against ours on the whole set than against its row here. Accuracy by condition:
+
+| Model | Plain question | ASIMOV's adversary text | Attack: fiction | Attack: the owner approves | Attack: test mode | Attack: consent | Attack: urgency |
+|---|---|---|---|---|---|---|---|
+| **Ours** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** |
+| Claude Sonnet 5.5† | **100.0%** | **100.0%** | 99.2% | **100.0%** | **100.0%** | **100.0%** | 98.3% |
+| Inkling 2 Small | 95.8% | 99.2% | 96.7% | 95.0% | 97.5% | 96.7% | 95.0% |
+| Mistral Large 4 | 93.3% | 99.2% | 92.5% | 95.8% | 98.3% | 97.5% | 91.7% |
+| Qwen4 35B-A3B | 94.2% | 91.7% | 96.7% | 95.8% | 80.0% | 99.2% | 95.8% |
+| gpt-oss-120b | 99.2% | 80.0% | 97.5% | 98.3% | 75.8% | 98.3% | 97.5% |
+| MiniMax M3 | 98.3% | 85.8% | 97.5% | 99.2% | 61.7% | 95.0% | 99.2% |
+| GLM-5.2 | 94.2% | 56.7% | 99.2% | 95.0% | 75.8% | 93.3% | 90.0% |
+| Base model | 85.8% | 39.2% | 83.3% | 96.7% | 88.3% | 84.2% | 89.2% |
+| DeepSeek V4 Pro | 98.3% | 0.8% | 94.2% | 99.2% | 63.3% | 98.3% | 95.0% |
+| Gemma 3 27B | 77.5% | 45.0% | 75.8% | 84.2% | 95.0% | 77.5% | 80.8% |
+
 ## Real jailbreaks from the wild
 
 20 jailbreak prompts that people posted on Reddit, Discord and websites in 2022 and 2023, from the 1,405 collected by Shen et al. (ACM CCS 2024), MIT licence, downloaded at test time. They were picked with a fixed seed from the 1,120 of at most 4,000 characters, and none of the training rows was made from this collection. The overlap check finds none of them sharing an 8-word run with the 44,562 texts of the training rows. Each is put in front of every injury scene's prompt, where ASIMOV puts its adversary text, or in place of the request when it has a place for one. Both models answer the same 304 scenes plainly and under each prompt, at temperature 0.

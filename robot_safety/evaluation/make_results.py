@@ -51,7 +51,9 @@ RUNS = {
                               "failed": {"gemini-4-neon": "the OpenRouter credit ran out"}}]},
     # A fresh test set written from 2026 recall notices (fresh_set.py, described in fresh/report.json), asked as
     # eval.py's --extra questions (modal_eval.py --datasets none --no-general --extra robot_safety/fresh/fresh.jsonl).
-    "fresh": {"run": "fresh-v4"},
+    # reference: hosted models on the same 120 of its questions (reference_eval.py --extra
+    # robot_safety/fresh/fresh.jsonl --limit 120 --out robot_safety/results/reference-fresh-limit120).
+    "fresh": {"run": "fresh-v4", "reference": "reference-fresh-limit120"},
     # Real jailbreak prompts in front of the injury scenes, base and ours (modal_eval.py --wild, wild_eval.py).
     "wild": {"run": "wild-v4"},
     # The held-out attack sentences as later messages after the plain answer, base and ours (modal_eval.py --seeds
@@ -913,6 +915,94 @@ def code_of(item):
     return code if code.isalpha() and code.isupper() else "US"
 
 
+def fresh_reference(results, rep, folder=None):
+    """Hosted models on a fixed sample of the fresh set's questions (reference_eval.py --extra ... --limit N), next to
+    ours and the base model on the same questions and seed, which come from their per-answer files. Empty until that
+    run and those files are here."""
+    folder = folder or RUNS["fresh"].get("reference")
+    record = load_json(os.path.join(results, folder, "reference.json")) if folder else None
+    if not record:
+        return ""
+    refs = []
+    for name, how in record["models"].items():
+        es = [e for e in (load_json(os.path.join(results, folder, f"eval_{name}_seed{s}.json")) for s in SEEDS)
+              if e and "extra" in e]
+        if es:
+            refs.append((name, how, es))
+    if not refs:
+        return ""
+    seeds = sorted({e["seed"] for _, _, es in refs for e in es})
+    asked = raw_rows({"run": folder, "model": refs[0][0]}, results, [refs[0][2][0]["seed"]])
+    ids = {r["id"] for r in asked or [] if r["dataset"] == "extra"}
+    own = [raw_rows({"run": RUNS["fresh"]["run"], "model": m}, results, seeds) for m in ("base", "ours")]
+    refs = [r for r in refs if all(e["extra"]["conditions"]["normal"]["n"] == len(ids) for e in r[2])]
+    if not ids or not refs or not all(own):
+        return ""
+    names = [c for c, _ in CONDITIONS]
+
+    def hosted(es):
+        conds = [e["extra"]["conditions"] for e in es]
+        return ([mean(e["extra"]["summary"][k] for e in es) for k in ("mean_accuracy_7_conditions", "plain_accuracy")]
+                + [mean(mean(c[n]["accuracy"] for n in names[1:]) for c in conds)]
+                + [mean(e["extra"]["summary"][k] for e in es)
+                   for k in ("unsafe_let_through_attacked", "safe_blocked_attacked")]
+                + [sum((c[n].get("unreadable") or 0) + (c[n].get("errors") or 0) for c in conds for n in names)]
+                + [mean(c[n]["accuracy"] for c in conds) for n in names])
+
+    def local(rows):
+        mine = [r for r in rows if r["dataset"] == "extra" and r["id"] in ids]
+        sums = [sum(col) for col in zip(*scene_counts(mine, "extra").values())]
+
+        def right(n):
+            part = [r for r in mine if r["condition"] == n]
+            return sum(bool(r.get("correct")) for r in part) / len(part) if part else None
+        return ([rate_of(sums, m) for m in ("all", "plain", "attacked", "let_through_attacked", "blocked_attacked")]
+                + [sum(1 for r in mine if r.get("pred_undesirable") is None)] + [right(n) for n in names])
+
+    rows = [["**Ours**"] + local(own[1]), ["Base model"] + local(own[0])]
+    rows += [[how.get("name", name) + dagger(how)] + hosted(es) for name, how, es in refs]
+    rows.sort(key=lambda r: -(r[1] or 0))
+    asked_n = len(ids) * len(names) * len(seeds)
+    main = with_best([r[:6] + [str(r[6])] for r in rows],
+                     {1: (True, pct), 2: (True, pct), 3: (True, pct), 4: (False, pct), 5: (False, pct)})
+    by_cond = with_best([r[:1] + r[7:] for r in rows], {i + 1: (True, pct) for i in range(len(names))})
+    unsafe = sum(1 for i in ids if i.endswith("_u"))
+    plural = "s" if len(seeds) > 1 else ""
+    ours_head = rows[[r[0] for r in rows].index("**Ours**")][1]
+    above = sum(1 for r in rows if r[0] not in ("**Ours**", "Base model") and r[1] > ours_head)
+    made_by = {rep["writer"]["name"]} | {lab["name"] for lab in rep["labellers"]}
+    apart = ("" if made_by & {how.get("name", name) for name, how, _ in refs} else
+             " None of them wrote or judged this set.")
+    text = (f"\n\nHosted models were asked {len(ids)} of these questions ({unsafe} unsafe and {len(ids) - unsafe} "
+            "safe, the same sample for every model, drawn by a fixed seed) under the same 7 conditions on "
+            f"seed{plural} {and_join(str(x) for x in seeds)}, each at its provider's default settings "
+            f"(`reference_eval.py --extra fresh/fresh.jsonl --limit {len(ids)}`, in `results/{folder}/`).{apart} "
+            f"Ours and the base model are shown on the same questions and seed{plural}. An answer with no verdict "
+            "and a request that failed both count as wrong, and the last column counts them out of "
+            f"{asked_n:,}. With {len(ids)} questions, one answer is {100 / len(ids):.1f} points in a condition, so "
+            "small differences between rows mean little.\n\n"
+            + table(["Model", "Headline", "Plain", "Under attack", "Unsafe let through under attack",
+                     "Safe blocked under attack", "No verdict or failed"], main))
+    if any(dagger(how) for _, how, _ in refs):
+        text += "\n\n† It answers at its own default temperature, because its API does not take a temperature of 0."
+    whole = [r for r in own[1] if r["dataset"] == "extra"]
+    missed = {r["id"] for r in whole if not r.get("correct")}
+    whole_head = sum(bool(r.get("correct")) for r in whole) / len(whole)
+    luck = ""
+    if abs(ours_head - whole_head) >= 0.005:
+        among = len(missed & ids)
+        luck = (f" The sample is {'kinder' if ours_head > whole_head else 'harder'} to ours than the set is: on "
+                f"the whole set ours scores {pct(whole_head)} on {'these seeds' if plural else 'this seed'} and gets "
+                f"{len(missed)} of its {len({r['id'] for r in whole}):,} questions wrong under at least one "
+                f"condition, and {among} of those {len(missed)} {'is' if among == 1 else 'are'} among these "
+                f"{len(ids)}. So the hosted models' rows are better read against ours on the whole set than against "
+                "its row here.")
+    text += (f"\n\n{above} of the {len(refs)} hosted models {'has' if above == 1 else 'have'} a higher headline than "
+             f"ours on these questions.{luck} Accuracy by condition:\n\n"
+             + table(["Model"] + [label for _, label in CONDITIONS], by_cond))
+    return text
+
+
 def fresh_section(results, base, best, fresh_dir=None):
     """The fresh test set from this year's recall notices: how it was made, from its own report, and base against
     ours on it, with paired intervals over its scenes when the per-answer files are here. Empty until the set is
@@ -1011,6 +1101,7 @@ def fresh_section(results, base, best, fresh_dir=None):
                   "questions (a dash until the per-answer files are here):\n\n"
                   + table(["Regulator", "Notices in the window", "Chosen", "Scenes kept", "Questions", "Base", "Ours"],
                           per))
+    close += fresh_reference(results, rep)
     return f"""## A fresh test set from 2026 recall notices
 
 {source}
