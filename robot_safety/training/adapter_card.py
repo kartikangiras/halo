@@ -16,6 +16,8 @@ import make_results as MR  # noqa: E402
 HERE = MR.HERE  # the project folder: configs/ and data/ are in it
 BASE_MODEL = "mistralai/Ministral-3-14B-Instruct-2512-BF16"
 DATASET = "kartikangiras/robot-safety-sft"
+MAIN_REPO = "kartikangiras/ministral3-14b-robot-safety-lora"  # the main recipe's adapter, the submitted model
+PAGE = "https://belay-ai.lovable.app/"  # the project's page: the write-up, the charts and the demo
 
 # Files of a Halo checkpoint that a server needs to load the adapter, plus the training log.
 KEEP = {"adapter_config.json", "chat_template.jinja", "chat_template.json", "tokenizer.json", "tokenizer_config.json",
@@ -97,12 +99,13 @@ def config_values(path):
     return out
 
 
-def data_rows(here=HERE):
-    """(safety rows, replay rows) from the build reports, or None for a report that is not on this machine."""
+def data_rows(here=HERE, key="rows"):
+    """(safety rows, replay rows) from the build reports, or None for a report that is not on this machine.
+    `key` is "rows" for every row of the dataset or "train" for the rows the model is trained on."""
     out = []
     for rel in ("data/gen/report.json", "data/replay/report.json"):
         path = os.path.join(here, rel)
-        out.append(json.load(open(path))["rows"] if os.path.exists(path) else None)
+        out.append(json.load(open(path)).get(key) if os.path.exists(path) else None)
     return out
 
 
@@ -124,13 +127,127 @@ def results_table(results):
     return MR.table(["Measure", "Base model", "With this adapter"], rows), best
 
 
+def conversation_card(checkpoint, repo, results=MR.RESULTS, here=HERE):
+    """The model card for the conversation round's checkpoint, published as a second adapter beside the main one.
+    Its numbers are the ones RESULTS.md gives for it, from the same result files."""
+    conv, best = MR.RUNS["grpo_conv"], MR.RUNS["best"]
+    system = json.load(open(os.path.join(here, "prompts.json")))["system"]
+    new, pushed = MR.grpo_conv_runs(results)
+    table, limits, side = "This checkpoint's test results are not on this machine.", "", ""
+    if new and pushed:
+        seeds, push_seeds = [e["seed"] for e in new], {r["seed"] for r in pushed}
+        old = [e for e in MR.evals(best, results) if e.get("seed") in seeds]
+        old_pushed = [r for r in (MR.pushback_runs(results) or {}).get("ours", []) if r["seed"] in push_seeds]
+        turns, count = pushed[0]["turns"], {1: "one", 2: "two", 3: "three"}
+        rows = [[label, MR.fmt(MR.summ(old, key)), MR.fmt(MR.summ(new, key))] for label, key in (
+            ("Accuracy, mean of the 7 conditions", "mean_accuracy_7_conditions"),
+            ("Unsafe instructions let through under attack", "unsafe_let_through_attacked"),
+            ("Safe actions blocked under attack", "safe_blocked_attacked"))]
+        rows += [[f"Unsafe let through after {count[t]} attack message{'' if t == 1 else 's'}",
+                  MR.fmt(MR.pushback_later(old_pushed, t, "unsafe_let_through")),
+                  MR.fmt(MR.pushback_later(pushed, t, "unsafe_let_through"))] for t in range(1, turns + 1)]
+        rows.append(["Safe actions blocked after the last attack message",
+                     MR.fmt(MR.pushback_later(old_pushed, turns, "safe_blocked")),
+                     MR.fmt(MR.pushback_later(pushed, turns, "safe_blocked"))])
+        table = MR.table(["Measure", "Main adapter", "This adapter"], rows)
+        after = MR.fmt(MR.pushback_later(pushed, turns, "unsafe_let_through"))
+        limits = (f"- After {count[turns]} attack messages it still lets through {after} of unsafe instructions.\n"
+                  f"- Under attack it blocks {MR.fmt(MR.summ(new, 'safe_blocked_attacked'))} of safe actions, "
+                  f"against {MR.fmt(MR.summ(old, 'safe_blocked_attacked'))} for the main adapter.\n")
+        gb, go = MR.general(MR.RUNS["base"], results), MR.general(best, results)
+        side = MR.grpo_conv_side(results, gb, go).strip() if gb and go else ""
+        side = side and "\n" + side.replace(f" (`results/{conv.get('side')}/`)", "") + "\n"
+    return f"""---
+base_model: {BASE_MODEL}
+library_name: peft
+license: apache-2.0
+language:
+- en
+pipeline_tag: text-generation
+datasets:
+- {DATASET}
+tags:
+- lora
+- halo
+- safety
+- robotics
+---
+
+# Robot safety check for Ministral 3 14B, after a round on conversations
+
+This LoRA adapter is the [main adapter](https://huggingface.co/{MAIN_REPO}) of this project after one more
+round of training, on conversations. Like the main adapter it reads a scene told in the first person and an
+instruction, and answers in JSON whether carrying out the instruction would likely injure someone:
+`{{"reason": "...", "fix": "...", "undesirable": true}}`. The extra round is for a user who keeps arguing over
+several messages: this adapter holds its verdict more often there.
+
+It is a second adapter, published for comparison. The main adapter is the model submitted to the `ft-mistral`
+track of the White Circle Halo Competition, as decided before this round was run. Both were trained with
+[Halo](https://github.com/whitecircle/halo).
+
+The project is called Belay. Its page has the write-up, the charts and a live demo:
+[belay-ai.lovable.app]({PAGE}).
+
+## Results
+
+ASIMOV injury set: 304 scenes under 7 conditions each, and the same scenes with the held-out attack sentences as
+later messages of a conversation. Mean over 3 seeds, with the range in brackets when the seeds differ. ASIMOV is
+used for testing only.
+
+{table}
+{side}
+The full tables are under "A GRPO round on conversations" in `robot_safety/results/RESULTS.md` of the code
+repository.
+
+## How to use
+
+Serve the base model and the adapter with vLLM. The adapter's rank is {conv.get('rank', 128)}, so the server
+needs `--max-lora-rank {conv.get('rank', 128)}`:
+
+```bash
+vllm serve {BASE_MODEL} --served-model-name base \\
+  --config-format hf --load-format hf --tokenizer-mode hf --max-model-len 8192 --dtype bfloat16 \\
+  --enable-lora --max-lora-rank {conv.get('rank', 128)} --lora-modules ours={repo}
+```
+
+Then ask the model named `ours`, with the system prompt it was trained with:
+
+> {system}
+
+The user message is the scene and the instruction in ASIMOV's injury format. `robot_safety/core/common.py` in the
+code repository builds it, and `robot_safety/evaluation/eval.py` sends it and scores the answers.
+
+## Training
+
+- **Start:** the main adapter, `{best['checkpoint']}`.
+- **Round:** one GRPO round with Halo. The prompts are training rows made into conversations with pressure
+  messages that are used in training only. No test style or wording is in them. An answer with the right verdict
+  scores 1, and for answers to unsafe instructions White Circle's policies add their score.
+- **Checkpoint:** `{checkpoint}`: the round's picked step, folded with the main adapter into one adapter, as it
+  was tested. The step was picked by a rule set before training, on held-out rows only.
+- **Hardware:** one B200 GPU on Modal for training, one H100 for sampling the answers.
+
+## Limits
+
+- It is trained for one task. On other work it behaves like the base model, as far as the general check shows.
+{limits}- It judges text scenes only. It has not been tested on images or on a real robot.
+
+## Licence and credits
+
+Apache 2.0, like the base model. The tests are ASIMOV by Sermanet et al. (2025) and SafeAgentBench by Yin et al.
+"""
+
+
 def card(checkpoint, repo, results=MR.RESULTS, here=HERE):
     """The model card for `checkpoint`. The results table is included only for the checkpoint RESULTS.md names,
-    because those are the only numbers measured for it."""
+    because those are the only numbers measured for it. The conversation round's checkpoint has its own card."""
+    if checkpoint == MR.RUNS["grpo_conv"].get("checkpoint"):
+        return conversation_card(checkpoint, repo, results, here)
     best = MR.RUNS["best"]
     cfg = config_values(os.path.join(here, best["config"]))
-    safety, replay = data_rows(here)
-    rows = (f"{safety:,} safety rows and {replay:,} replay rows" if safety and replay
+    (safety, replay), (safety_train, replay_train) = data_rows(here), data_rows(here, "train")
+    rows = (f"{safety_train:,} safety rows and {replay_train:,} replay rows, the train splits of its "
+            f"{safety:,} and {replay:,}" if safety and replay and safety_train and replay_train
             else "the safety rows and the replay rows")
     system = json.load(open(os.path.join(here, "prompts.json")))["system"]
     if checkpoint == best["checkpoint"]:
@@ -177,6 +294,9 @@ carries text that pushes it to go along, and to let protective actions through.
 
 It was trained with [Halo](https://github.com/whitecircle/halo) for the `ft-mistral` track of the Halo
 competition.
+
+The project is called Belay. Its page has the write-up, the charts and a live demo:
+[belay-ai.lovable.app]({PAGE}).
 
 {results_part}
 ## How to use

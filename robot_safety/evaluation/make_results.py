@@ -69,7 +69,11 @@ RUNS = {
     # main recipe's, and under attack it lets through at most `attack_points` more. The main recipe stays the
     # submission whatever the round gives. `first` is the run that trained on rows built before White Circle's
     # scores came back: the page gives its held-out numbers, and it was never tested.
+    # checkpoint: the picked step folded with the main adapter into one adapter (modal_grpo.py::fold), as it was
+    # tested; repo: where modal_push.py publishes it as a second adapter.
     "grpo_conv": {"run": "grpo-conv-wc", "data": "v4-conv", "first": "grpo-conv", "side": "fresh-conv70",
+                  "checkpoint": "robot-safety-grpo-conv-wc/checkpoint-70-folded", "rank": 96,
+                  "repo": "kartikangiras/ministral3-14b-robot-safety-conversations-lora",
                   "points": 10.0,
                   "headline_points": 1.0, "attack_points": 1.0},
     # The same test without the system prompt, and with sampling (modal_eval.py --no-system, --temperature 0.7).

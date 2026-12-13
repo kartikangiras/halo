@@ -4,6 +4,8 @@ From the repo root, with HF_TOKEN loaded (`set -a; source .env; set +a`):
 
     modal run robot_safety/training/modal_push.py                  # the checkpoint make_results.py names as the best
     modal run robot_safety/training/modal_push.py --checkpoint robot-safety-v4/checkpoint-912 --repo <user>/<name>
+    modal run robot_safety/training/modal_push.py --checkpoint robot-safety-grpo-conv-wc/checkpoint-70-folded \\
+        --repo kartikangiras/ministral3-14b-robot-safety-conversations-lora    # the second adapter, with its own card
 
 The upload runs on Modal, next to the Volume, so nothing is downloaded to this machine. It sends the adapter and
 its config, the tokenizer and chat-template files and the training log, and leaves the rest of the checkpoint
@@ -110,8 +112,9 @@ def main(checkpoint: str = "", repo: str = REPO, allow_public: bool = False):
         print(f"WARNING: the adapter's config names {out['base_model']} as its base model, not {adapter_card.BASE_MODEL}.")
     for line in adapter_card.loss_lines(out["loss"], step):
         print(line)
-    if checkpoint == best["checkpoint"]:
-        folder = TOP / "results" / best["run"]
+    conv = make_results.RUNS["grpo_conv"]
+    if checkpoint in (best["checkpoint"], conv.get("checkpoint")):
+        folder = TOP / "results" / (best if checkpoint == best["checkpoint"] else conv)["run"]
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "push.json").write_text(json.dumps(dict(out, checkpoint=checkpoint), indent=1))
         print(f"Saved {folder / 'push.json'}")
