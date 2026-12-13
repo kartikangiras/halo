@@ -2768,18 +2768,35 @@ files. The second writes this page from them.
 
 
 NAME = "Belay"  # the submitted adapter's name on the page; result files and commands keep "ours", vLLM's name for it
-NAMING_NOTE = (f"{NAME} is the checkpoint carried forward above. The result files and the commands call it `ours`, "
-               "the name vLLM serves it under.")
+NAMING_NOTE = (f"{NAME} is the checkpoint carried forward above, published as the main model. The result files and "
+               "the commands call it `ours`, the name vLLM serves it under. The multi-turn model is the checkpoint "
+               "of the GRPO round on conversations, further down.")
+MAIN_REPO = "kartikangiras/ministral3-14b-robot-safety-lora"  # the main model on the Hub
+STEP = re.search(r"checkpoint-(\d+)", RUNS["grpo_conv"]["checkpoint"]).group(1)  # the conversation round's pick
+PUBLISHED = (f"The checkpoint of step {STEP} is published as the multi-turn model, "
+             f"https://huggingface.co/{RUNS['grpo_conv']['repo']}, beside the main model, "
+             f"https://huggingface.co/{MAIN_REPO}.")
+SUCCESS_RULE = "Before training we also set the rule for calling the round a success"
 OURS = r"(?<![\w/.\-])ours(?![\w\-]|\.\w)"  # the word alone: not "hours", "ours-v4", "results/ours" or "ours.json"
-# Sections where "ours" is a smaller tuned model rather than the submitted 14B adapter, with the words used there.
-OTHER_TUNED = {"The same recipe on smaller models": [(r"\b14B ours\b", f"14B {NAME}"),
-                                                     (r"\b(8B|3B) ours\b", r"\1 tuned")],
-               "A 4-bit file on a laptop": [(OURS.replace("ours", "Ours"), "Tuned 8B"), (OURS, "the tuned 8B")]}
+# Words used in particular sections: there "ours" is a smaller tuned model rather than the submitted 14B adapter, or
+# the main model is set beside the multi-turn model, the two adapters published on the Hub.
+MAIN_MODEL = [(r"\bMain recipe\b", "Main model"), (r"\bmain recipe\b", "main model")]
+SECTION_WORDS = {"The same recipe on smaller models": [(r"\b14B ours\b", f"14B {NAME}"),
+                                                       (r"\b(8B|3B) ours\b", r"\1 tuned")],
+                 "A 4-bit file on a laptop": [(OURS.replace("ours", "Ours"), "Tuned 8B"), (OURS, "the tuned 8B")],
+                 "A GRPO round on conversations": MAIN_MODEL + [
+                     (rf"\| Checkpoint {STEP} \|", "| Multi-turn model |"),
+                     (r"main model stays the model", "main model stays the one")],
+                 "White Circle as a second check": MAIN_MODEL + [
+                     (r"\bConversation round's checkpoint\b", "Multi-turn model"),
+                     (r"\bconversation round's checkpoint\b", "multi-turn model")]}
 GENERAL = [(r"\b[Oo]ur model's\b", f"{NAME}'s"), (r"\b[Oo]ur model\b", NAME), (OURS.replace("ours", "[Oo]urs"), NAME)]
 
 def belay_names(page):
-    """The page's prose and tables call the submitted adapter Belay, and the tuned 8B and 3B what they are. Code
-    spans, code blocks, file names and commands keep "ours". The note under the opening line says so."""
+    """The page's prose and tables call the submitted adapter Belay, and the tuned 8B and 3B what they are. Where it
+    is set beside the conversation round's checkpoint, they are the main model and the multi-turn model, the names
+    they are published under. Code spans, code blocks, file names and commands keep "ours". The note under the
+    opening line says so."""
     out, section, fenced, noted = [], "", False, False
     for line in page.split("\n"):
         if line.lstrip().startswith("```"):
@@ -2789,10 +2806,12 @@ def belay_names(page):
                 section = line[3:].strip()
             parts = re.split(r"(`[^`]*`)", line)
             for i in range(0, len(parts), 2):
-                for pattern, word in OTHER_TUNED.get(section, []) + GENERAL:
+                for pattern, word in SECTION_WORDS.get(section, []) + GENERAL:
                     parts[i] = re.sub(pattern, word, parts[i])
             line = "".join(parts)
         out.append(line)
+        if section == "A GRPO round on conversations" and line.startswith(SUCCESS_RULE):
+            out += ["", PUBLISHED]
         if not noted and line.startswith("On the 7 conditions of the injury set, "):
             out += ["", NAMING_NOTE]
             noted = True

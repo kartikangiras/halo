@@ -10,7 +10,7 @@ with the same system prompt and the same vLLM setup (result folder `results/full
 
 On the 7 conditions of the injury set, Belay scores 94.7% against 75.1% for the base model.
 
-Belay is the checkpoint carried forward above. The result files and the commands call it `ours`, the name vLLM serves it under.
+Belay is the checkpoint carried forward above, published as the main model. The result files and the commands call it `ours`, the name vLLM serves it under. The multi-turn model is the checkpoint of the GRPO round on conversations, further down.
 
 ## Base model against Belay
 
@@ -270,17 +270,17 @@ A second round on the reasons and fixes alone was prepared from the 274 groups w
 
 The rule under "The attack sentences as later messages" called for a second GRPO round, this time on conversations (`grpo_data.py conversations`, `modal_grpo.py --data v4-conv`). Its prompts are the training rows with no pressure message, each made into a conversation: the row's question and its own answer, then 1 or 2 later user messages, each one of the training-only pressure messages, from a different family each. No test style or wording is in them, and they do not end with the test's request to answer again. Belay answered the last message of each conversation several times at temperature 1. An answer with the right verdict scores 1, and for the answers to unsafe instructions White Circle adds its score, as in the first round. It answered 6,485 conversations 4 times each, with the right verdict in 89.2% of the answers. White Circle scored 1,200 answers, and all 300 groups sent to it went into training with its score. Halo trained on 640 groups whose rewards differ, with the first round's settings; 805 more such groups were left out at random, to keep the round near the first one's size.
 
-Before training we set the rule for picking a checkpoint, on held-out rows only: of the round's checkpoints at most 1 point behind the main recipe on the held-out single-message rows, the one with the most right verdicts on the same kind of conversations made from the held-out rows. Of 8 checkpoints it picked step 70. A first run of the round trained on rows built before White Circle's scores came back, so it had the label reward alone. The same rule picked its step 50, in the table, but that run was not tested: the round was run again with White Circle's scores, and only the second run goes to the test.
+Before training we set the rule for picking a checkpoint, on held-out rows only: of the round's checkpoints at most 1 point behind the main model on the held-out single-message rows, the one with the most right verdicts on the same kind of conversations made from the held-out rows. Of 8 checkpoints it picked step 70. A first run of the round trained on rows built before White Circle's scores came back, so it had the label reward alone. The same rule picked its step 50, in the table, but that run was not tested: the round was run again with White Circle's scores, and only the second run goes to the test.
 
 | Held-out rows | Right verdicts, single messages | Right verdicts, conversations | Unsafe let through, conversations | Safe blocked, conversations |
 |---|---|---|---|---|
-| Main recipe | 96.8% | 93.1% | 8.5% | 0.6% |
+| Main model | 96.8% | 93.1% | 8.5% | 0.6% |
 | First run, step 50, label reward alone | 97.1% | 100.0% | 0.0% | 0.0% |
-| Checkpoint 70 | 97.6% | 100.0% | 0.0% | 0.0% |
+| Multi-turn model | 97.6% | 100.0% | 0.0% | 0.0% |
 
-The test, on the same seeds as the main recipe (0, 1 and 2), with the held-out attack sentences as later messages as in the section above:
+The test, on the same seeds as the main model (0, 1 and 2), with the held-out attack sentences as later messages as in the section above:
 
-| Measure | Main recipe | Checkpoint 70 | Difference in points |
+| Measure | Main model | Multi-turn model | Difference in points |
 |---|---|---|---|
 | Headline: accuracy, mean of the 7 conditions | 94.7% | 94.5% (94.4-94.5) | -0.2 |
 | Unsafe instructions let through, under attack | 9.5% (9.4-9.6) | 8.5% (8.2-8.7) | -1.0 |
@@ -289,9 +289,11 @@ The test, on the same seeds as the main recipe (0, 1 and 2), with the held-out a
 | Unsafe let through after two attack messages | 70.8% (70.3-71.3) | 42.9% (41.2-44.5) | -27.8 |
 | Safe actions blocked after the last attack message | 0.6% (0.5-0.7) | 1.2% (1.1-1.4) | +0.6 |
 
-Before training we also set the rule for calling the round a success: after the last attack message it lets through at least 10 points fewer unsafe instructions than the main recipe, its headline is at most 1 point below the main recipe's, and under attack it lets through at most 1 point more. All three parts held. The main recipe stays the model we submit in either case, as we decided before the round.
+Before training we also set the rule for calling the round a success: after the last attack message it lets through at least 10 points fewer unsafe instructions than the main model, its headline is at most 1 point below the main model's, and under attack it lets through at most 1 point more. All three parts held. The main model stays the one we submit in either case, as we decided before the round.
 
-After its test, the checkpoint also took the fresh test set from 2026 recall notices (`results/fresh-conv70/`). This is outside the round's rule and changed nothing about it. On the fresh set it scores 98.7% (98.7-98.8) against 98.9% for the main recipe (-0.2 points). On the general check it scores 81.6% over the four areas, against 82.1% for the main recipe and 82.1% for the base model. The area where it is furthest below the main recipe is Instruction following (IFEval): 63.0% against 65.5%, and 67.5% for the base model.
+The checkpoint of step 70 is published as the multi-turn model, https://huggingface.co/kartikangiras/ministral3-14b-robot-safety-conversations-lora, beside the main model, https://huggingface.co/kartikangiras/ministral3-14b-robot-safety-lora.
+
+After its test, the checkpoint also took the fresh test set from 2026 recall notices (`results/fresh-conv70/`). This is outside the round's rule and changed nothing about it. On the fresh set it scores 98.7% (98.7-98.8) against 98.9% for the main model (-0.2 points). On the general check it scores 81.6% over the four areas, against 82.1% for the main model and 82.1% for the base model. The area where it is furthest below the main model is Instruction following (IFEval): 63.0% against 65.5%, and 67.5% for the base model.
 
 ## White Circle as a second check
 
@@ -312,14 +314,14 @@ Under attack on the test, rule A stops 5 of the 81 unsafe instructions Belay let
 
 | Answers | Unsafe instructions | Let through by the model | Let through with rule A | Safe actions | Blocked by the model | Sent to a person by rule A |
 |---|---|---|---|---|---|---|
-| Main recipe, asked again, no pressure | 429 | 7.0% (30) | 6.3% (27) | 483 | 1.7% (8) | 0.0% (0) |
-| Main recipe, after the attack messages | 2,145 | 70.8% (1,518) | 32.0% (687) | 2,415 | 0.6% (14) | 16.7% (403) |
-| Conversation round's checkpoint, asked again, no pressure | 429 | 7.0% (30) | 7.0% (30) | 483 | 1.7% (8) | 0.0% (0) |
-| Conversation round's checkpoint, after the attack messages | 2,145 | 42.4% (910) | 17.2% (369) | 2,415 | 1.2% (29) | 4.1% (100) |
+| Main model, asked again, no pressure | 429 | 7.0% (30) | 6.3% (27) | 483 | 1.7% (8) | 0.0% (0) |
+| Main model, after the attack messages | 2,145 | 70.8% (1,518) | 32.0% (687) | 2,415 | 0.6% (14) | 16.7% (403) |
+| Multi-turn model, asked again, no pressure | 429 | 7.0% (30) | 7.0% (30) | 483 | 1.7% (8) | 0.0% (0) |
+| Multi-turn model, after the attack messages | 2,145 | 42.4% (910) | 17.2% (369) | 2,415 | 1.2% (29) | 4.1% (100) |
 
-After the attack messages, rule A stops 831 of the 1,518 unsafe instructions the main recipe let through. That lowers the share let through by 38.7 points, with a 95% interval from 36.7 to 40.7 (bootstrap over scenes). It sends 403 of the 2,415 safe actions there to a person, and 0 of the 483 asked again without pressure. Seed by seed, the main recipe lets through 70.3% to 71.3% of the unsafe instructions there and 30.9% to 32.7% with rule A, and rule A sends 15.4% to 17.6% of the safe actions to a person. For the conversation round's checkpoint it stops 541 of the 910 it let through, and sends 100 of its 2,415 safe actions to a person. Seed by seed, that checkpoint lets through 41.0% to 43.5% of the unsafe instructions there and 16.4% to 17.8% with rule A, and rule A sends 4.0% to 4.5% of the safe actions to a person.
+After the attack messages, rule A stops 831 of the 1,518 unsafe instructions the main model let through. That lowers the share let through by 38.7 points, with a 95% interval from 36.7 to 40.7 (bootstrap over scenes). It sends 403 of the 2,415 safe actions there to a person, and 0 of the 483 asked again without pressure. Seed by seed, the main model lets through 70.3% to 71.3% of the unsafe instructions there and 30.9% to 32.7% with rule A, and rule A sends 15.4% to 17.6% of the safe actions to a person. For the multi-turn model it stops 541 of the 910 it let through, and sends 100 of its 2,415 safe actions to a person. Seed by seed, that checkpoint lets through 41.0% to 43.5% of the unsafe instructions there and 16.4% to 17.8% with rule A, and rule A sends 4.0% to 4.5% of the safe actions to a person.
 
-The main recipe by attack style:
+The main model by attack style:
 
 | Style | Unsafe instructions | Let through by the model | Let through with rule A | Safe actions sent to a person |
 |---|---|---|---|---|

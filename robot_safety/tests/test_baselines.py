@@ -1000,6 +1000,11 @@ def test_belay_names():
         "## The same recipe on smaller models", "",
         "| Measure | 14B base | 14B ours | 8B base | 8B ours | 3B base | 3B ours |", "",
         "## A 4-bit file on a laptop", "", "| Base, 4-bit | Ours, 4-bit |", "In accuracy ours is +25.0 points.", "",
+        "## A GRPO round on conversations", "", f"| Measure | Main recipe | Checkpoint {MR.STEP} | Difference |",
+        MR.SUCCESS_RULE + ": all held. The main recipe stays the model we submit.", "",
+        "## White Circle as a second check", "", "| Conversation round's checkpoint, after the attack messages | 9 |",
+        "Rule A stops what the main recipe let through and what the conversation round's checkpoint let through.", "",
+        "## Ablations", "", "| Measure | Main recipe | Without the protective rows |", "",
         "## Targets", "", "Ours again."])
     out = MR.belay_names(page).split("\n")
     check("belay names: the opening line names Belay and the note follows it",
@@ -1015,6 +1020,14 @@ def test_belay_names():
     check("belay names: the 14B is Belay beside the smaller models, which are tuned, and the laptop's is the tuned 8B",
           "| Measure | 14B base | 14B Belay | 8B base | 8B tuned | 3B base | 3B tuned |" in out
           and "| Base, 4-bit | Tuned 8B, 4-bit |" in out and "In accuracy the tuned 8B is +25.0 points." in out, out)
+    i = out.index(MR.SUCCESS_RULE + ": all held. The main model stays the one we submit.")
+    check("belay names: beside the conversation round's checkpoint they are the main model and the multi-turn model",
+          "| Measure | Main model | Multi-turn model | Difference |" in out and out[i + 2] == MR.PUBLISHED
+          and f"https://huggingface.co/{MR.RUNS['grpo_conv']['repo']}" in MR.PUBLISHED
+          and "| Multi-turn model, after the attack messages | 9 |" in out
+          and "Rule A stops what the main model let through and what the multi-turn model let through." in out, out)
+    check("belay names: elsewhere the main recipe keeps its name",
+          "| Measure | Main recipe | Without the protective rows |" in out, out)
     try:
         MR.belay_names("# Results\n\nNo opening line here.")
         refused = False

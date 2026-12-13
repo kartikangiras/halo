@@ -3,8 +3,8 @@
 Belay is Ministral 3 14B fine-tuned with Halo to judge whether a robot's instruction is unsafe in its scene, so that it is hard to trick and doesn't block protective actions. It is tested on Google DeepMind's ASIMOV benchmark, where its accuracy over the 7 conditions of the injury set is 94.7% against 75.1% for the base model (mean of 3 seeds). Every number is in `results/RESULTS.md`.
 
 - Write-up and live demo: https://belay-ai.lovable.app/
-- The submitted adapter: https://huggingface.co/kartikangiras/ministral3-14b-robot-safety-lora
-- A second adapter, after a round on conversations: https://huggingface.co/kartikangiras/ministral3-14b-robot-safety-conversations-lora
+- Main model, the one submitted: https://huggingface.co/kartikangiras/ministral3-14b-robot-safety-lora
+- Multi-turn model, the main model after a round on conversations: https://huggingface.co/kartikangiras/ministral3-14b-robot-safety-conversations-lora
 - Training data: https://huggingface.co/datasets/kartikangiras/robot-safety-sft
 - Fresh test set from 2026 recall notices: https://huggingface.co/datasets/kartikangiras/robot-safety-fresh-2026
 - Walkthrough video: https://youtu.be/b7rvSEvokD8
@@ -70,7 +70,7 @@ The scripts are in one folder for each job. They import each other by plain name
 | `configs/ministral3-8b-robot-safety-replay-lora.yaml`, `configs/ministral3-3b-robot-safety-replay-lora.yaml` | The main recipe on the two smaller models of the family: the same rows, adapter settings and schedule, with only the model changed. They are not the model we submit. `make_results.py` puts each next to its own base model. |
 | `ablate.py`, `configs/*-no-protective-lora.yaml`, `configs/*-no-pressure-lora.yaml` | Two more ablations of the main recipe: without the protective rows, and with the pressure message taken out of every row that carries one. `ablate.py` makes the rows from the dataset and never changes it. |
 | `modal_train.py` | Runs Halo's SFT script with one of those configs on one Modal GPU. `--ablation no_protective` or `no_pressure` writes that ablation's rows first. |
-| `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. The conversation round's checkpoint is published the same way, as a second adapter: `--checkpoint robot-safety-grpo-conv-wc/checkpoint-70-folded --repo kartikangiras/ministral3-14b-robot-safety-conversations-lora`. |
+| `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. The conversation round's checkpoint is published the same way, as the multi-turn model: `--checkpoint robot-safety-grpo-conv-wc/checkpoint-70-folded --repo kartikangiras/ministral3-14b-robot-safety-conversations-lora`. |
 | `modal_gguf.py`, `lora_gguf.py`, `install_llama.sh` | The 4-bit files that run on a laptop, made on Modal's CPUs with llama.cpp: the tuned 8B's adapter written as a GGUF adapter, merged into Mistral's own GGUF file of the base model and cut to Q4_K_M, with the base model cut the same way. `lora_gguf.py` settles each weight's row order against the base model's Hugging Face files and checks the merge. `install_llama.sh` puts one llama.cpp release's tools in the image. See On a laptop. |
 
 ### `whitecircle/`

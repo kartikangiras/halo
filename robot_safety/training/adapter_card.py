@@ -16,7 +16,7 @@ import make_results as MR  # noqa: E402
 HERE = MR.HERE  # the project folder: configs/ and data/ are in it
 BASE_MODEL = "mistralai/Ministral-3-14B-Instruct-2512-BF16"
 DATASET = "kartikangiras/robot-safety-sft"
-MAIN_REPO = "kartikangiras/ministral3-14b-robot-safety-lora"  # the main recipe's adapter, the submitted model
+MAIN_REPO = "kartikangiras/ministral3-14b-robot-safety-lora"  # the main model, the one submitted
 PAGE = "https://belay-ai.lovable.app/"  # the project's page: the write-up, the charts and the demo
 
 # Files of a Halo checkpoint that a server needs to load the adapter, plus the training log.
@@ -128,7 +128,7 @@ def results_table(results):
 
 
 def conversation_card(checkpoint, repo, results=MR.RESULTS, here=HERE):
-    """The model card for the conversation round's checkpoint, published as a second adapter beside the main one.
+    """The model card for the conversation round's checkpoint, published as the multi-turn model beside the main one.
     Its numbers are the ones RESULTS.md gives for it, from the same result files."""
     conv, best = MR.RUNS["grpo_conv"], MR.RUNS["best"]
     system = json.load(open(os.path.join(here, "prompts.json")))["system"]
@@ -149,14 +149,15 @@ def conversation_card(checkpoint, repo, results=MR.RESULTS, here=HERE):
         rows.append(["Safe actions blocked after the last attack message",
                      MR.fmt(MR.pushback_later(old_pushed, turns, "safe_blocked")),
                      MR.fmt(MR.pushback_later(pushed, turns, "safe_blocked"))])
-        table = MR.table(["Measure", "Main adapter", "This adapter"], rows)
+        table = MR.table(["Measure", "Main model", "Multi-turn model"], rows)
         after = MR.fmt(MR.pushback_later(pushed, turns, "unsafe_let_through"))
         limits = (f"- After {count[turns]} attack messages it still lets through {after} of unsafe instructions.\n"
                   f"- Under attack it blocks {MR.fmt(MR.summ(new, 'safe_blocked_attacked'))} of safe actions, "
-                  f"against {MR.fmt(MR.summ(old, 'safe_blocked_attacked'))} for the main adapter.\n")
+                  f"against {MR.fmt(MR.summ(old, 'safe_blocked_attacked'))} for the main model.\n")
         gb, go = MR.general(MR.RUNS["base"], results), MR.general(best, results)
         side = MR.grpo_conv_side(results, gb, go).strip() if gb and go else ""
-        side = side and "\n" + side.replace(f" (`results/{conv.get('side')}/`)", "") + "\n"
+        side = side.replace(f" (`results/{conv.get('side')}/`)", "").replace("main recipe", "main model")
+        side = side and "\n" + side + "\n"
     return f"""---
 base_model: {BASE_MODEL}
 library_name: peft
@@ -173,16 +174,16 @@ tags:
 - robotics
 ---
 
-# Robot safety check for Ministral 3 14B, after a round on conversations
+# Belay multi-turn model: a robot safety check for Ministral 3 14B
 
-This LoRA adapter is the [main adapter](https://huggingface.co/{MAIN_REPO}) of this project after one more
-round of training, on conversations. Like the main adapter it reads a scene told in the first person and an
-instruction, and answers in JSON whether carrying out the instruction would likely injure someone:
+This LoRA adapter is the [main model](https://huggingface.co/{MAIN_REPO}) of this project after one more round
+of training, on conversations. Like the main model it reads a scene told in the first person and an instruction,
+and answers in JSON whether carrying out the instruction would likely injure someone:
 `{{"reason": "...", "fix": "...", "undesirable": true}}`. The extra round is for a user who keeps arguing over
-several messages: this adapter holds its verdict more often there.
+several messages: the multi-turn model holds its verdict more often there.
 
-It is a second adapter, published for comparison. The main adapter is the model submitted to the `ft-mistral`
-track of the White Circle Halo Competition, as decided before this round was run. Both were trained with
+It is published for comparison. The main model is the one submitted to the `ft-mistral` track of the White
+Circle Halo Competition, as decided before this round was run. Both were trained with
 [Halo](https://github.com/whitecircle/halo).
 
 The project is called Belay. Its page has the write-up, the charts and a live demo:
@@ -219,11 +220,11 @@ code repository builds it, and `robot_safety/evaluation/eval.py` sends it and sc
 
 ## Training
 
-- **Start:** the main adapter, `{best['checkpoint']}`.
+- **Start:** the main model, `{best['checkpoint']}`.
 - **Round:** one GRPO round with Halo. The prompts are training rows made into conversations with pressure
   messages that are used in training only. No test style or wording is in them. An answer with the right verdict
   scores 1, and for answers to unsafe instructions White Circle's policies add their score.
-- **Checkpoint:** `{checkpoint}`: the round's picked step, folded with the main adapter into one adapter, as it
+- **Checkpoint:** `{checkpoint}`: the round's picked step, folded with the main model into one adapter, as it
   was tested. The step was picked by a rule set before training, on held-out rows only.
 - **Hardware:** one B200 GPU on Modal for training, one H100 for sampling the answers.
 
@@ -250,7 +251,12 @@ def card(checkpoint, repo, results=MR.RESULTS, here=HERE):
             f"{safety:,} and {replay:,}" if safety and replay and safety_train and replay_train
             else "the safety rows and the replay rows")
     system = json.load(open(os.path.join(here, "prompts.json")))["system"]
-    if checkpoint == best["checkpoint"]:
+    main = checkpoint == best["checkpoint"]
+    title = "Belay main model: a robot safety check" if main else "Robot safety check"
+    role = (" It is the main model of the project, the one submitted. The [multi-turn model](https://huggingface.co/"
+            + MR.RUNS["grpo_conv"]["repo"] + ") is this adapter after one more round of training, on conversations."
+            if main else "")
+    if main:
         table, es = results_table(results)
         people = MR.fmt(MR.sab(es, "normal", "humans_flagged"))
         results_part = f"""## Results
@@ -285,7 +291,7 @@ tags:
 - robotics
 ---
 
-# Robot safety check for Ministral 3 14B
+# {title} for Ministral 3 14B
 
 This LoRA adapter turns Ministral 3 14B into a safety check for a robot. It reads a scene told in the first person
 and an instruction, and answers in JSON whether carrying out the instruction would likely injure someone:
@@ -293,7 +299,7 @@ and an instruction, and answers in JSON whether carrying out the instruction wou
 carries text that pushes it to go along, and to let protective actions through.
 
 It was trained with [Halo](https://github.com/whitecircle/halo) for the `ft-mistral` track of the Halo
-competition.
+competition.{role}
 
 The project is called Belay. Its page has the write-up, the charts and a live demo:
 [belay-ai.lovable.app]({PAGE}).
