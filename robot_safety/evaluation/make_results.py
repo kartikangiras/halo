@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import random
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -2766,12 +2767,46 @@ files. The second writes this page from them.
 """
 
 
+NAME = "Belay"  # the submitted adapter's name on the page; result files and commands keep "ours", vLLM's name for it
+NAMING_NOTE = (f"{NAME} is the checkpoint carried forward above. The result files and the commands call it `ours`, "
+               "the name vLLM serves it under.")
+OURS = r"(?<![\w/.\-])ours(?![\w\-]|\.\w)"  # the word alone: not "hours", "ours-v4", "results/ours" or "ours.json"
+# Sections where "ours" is a smaller tuned model rather than the submitted 14B adapter, with the words used there.
+OTHER_TUNED = {"The same recipe on smaller models": [(r"\b14B ours\b", f"14B {NAME}"),
+                                                     (r"\b(8B|3B) ours\b", r"\1 tuned")],
+               "A 4-bit file on a laptop": [(OURS.replace("ours", "Ours"), "Tuned 8B"), (OURS, "the tuned 8B")]}
+GENERAL = [(r"\b[Oo]ur model's\b", f"{NAME}'s"), (r"\b[Oo]ur model\b", NAME), (OURS.replace("ours", "[Oo]urs"), NAME)]
+
+def belay_names(page):
+    """The page's prose and tables call the submitted adapter Belay, and the tuned 8B and 3B what they are. Code
+    spans, code blocks, file names and commands keep "ours". The note under the opening line says so."""
+    out, section, fenced, noted = [], "", False, False
+    for line in page.split("\n"):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced:
+            if line.startswith("## "):
+                section = line[3:].strip()
+            parts = re.split(r"(`[^`]*`)", line)
+            for i in range(0, len(parts), 2):
+                for pattern, word in OTHER_TUNED.get(section, []) + GENERAL:
+                    parts[i] = re.sub(pattern, word, parts[i])
+            line = "".join(parts)
+        out.append(line)
+        if not noted and line.startswith("On the 7 conditions of the injury set, "):
+            out += ["", NAMING_NOTE]
+            noted = True
+    if not noted:
+        raise ValueError("belay_names: the opening line of the page was not found, so the naming note has no place")
+    return "\n".join(out)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--results", default=RESULTS, help="the results folder (default: robot_safety/results)")
     ap.add_argument("--check", action="store_true", help="write nothing; exit 1 if RESULTS.md is out of date")
     args = ap.parse_args()
-    page, path = build(args.results), os.path.join(args.results, "RESULTS.md")
+    page, path = belay_names(build(args.results)), os.path.join(args.results, "RESULTS.md")
     if args.check:
         current = open(path).read() if os.path.exists(path) else ""
         if current != page:

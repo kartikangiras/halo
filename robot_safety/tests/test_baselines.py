@@ -987,6 +987,42 @@ def test_results_page(tmp):
     check("results page: --check fails once a result file changes", p.returncode != 0, p.stdout + p.stderr)
 
 
+def test_belay_names():
+    """The written page calls the submitted adapter Belay and the smaller tuned models what they are, while code
+    spans, code blocks, paths and file names keep "ours", and a note under the opening line says so."""
+    page = "\n".join([
+        "# Results", "",
+        "On the 7 conditions of the injury set, ours scores 94.7% against 75.1% for the base model.", "",
+        "## Base model against ours", "", "| Measure | Base | Ours |",
+        "Our model's lead holds; our model and ours agree. Our test and our targets stay, as do hours and yours.",
+        "Run `eval.py --model ours` on results/ours/ or ours.json, not ours-v4.",
+        "```", "vllm serve base --lora-modules ours=adapter", "```", "",
+        "## The same recipe on smaller models", "",
+        "| Measure | 14B base | 14B ours | 8B base | 8B ours | 3B base | 3B ours |", "",
+        "## A 4-bit file on a laptop", "", "| Base, 4-bit | Ours, 4-bit |", "In accuracy ours is +25.0 points.", "",
+        "## Targets", "", "Ours again."])
+    out = MR.belay_names(page).split("\n")
+    check("belay names: the opening line names Belay and the note follows it",
+          out[2] == "On the 7 conditions of the injury set, Belay scores 94.7% against 75.1% for the base model."
+          and out[4] == MR.NAMING_NOTE and "`ours`" in MR.NAMING_NOTE, out[:6])
+    check("belay names: headings, table heads and prose name Belay; our test and our targets stay",
+          "## Base model against Belay" in out and "| Measure | Base | Belay |" in out
+          and "Belay's lead holds; Belay and Belay agree. Our test and our targets stay, as do hours and yours." in out
+          and "Belay again." in out, out)
+    check("belay names: code spans, code blocks, paths and file names keep ours",
+          "Run `eval.py --model ours` on results/ours/ or ours.json, not ours-v4." in out
+          and "vllm serve base --lora-modules ours=adapter" in out, out)
+    check("belay names: the 14B is Belay beside the smaller models, which are tuned, and the laptop's is the tuned 8B",
+          "| Measure | 14B base | 14B Belay | 8B base | 8B tuned | 3B base | 3B tuned |" in out
+          and "| Base, 4-bit | Tuned 8B, 4-bit |" in out and "In accuracy the tuned 8B is +25.0 points." in out, out)
+    try:
+        MR.belay_names("# Results\n\nNo opening line here.")
+        refused = False
+    except ValueError:
+        refused = True
+    check("belay names: a page without the opening line is refused rather than left without the note", refused)
+
+
 def test_grpo_page(tmp):
     """The page's section on the GRPO round: its counts, the held-out rows, the test against the main recipe, the
     outside judge on its fixes, and the rule set before the test."""
@@ -1397,6 +1433,7 @@ if __name__ == "__main__":
         test_models_choice(tmp)
         test_modal_files(tmp)
         test_results_page(tmp)
+        test_belay_names()
         test_grpo_page(tmp)
         test_ladder_page(tmp)
         test_ladder_hint()
