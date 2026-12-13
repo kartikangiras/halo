@@ -1,6 +1,14 @@
-# Robot safety check
+# Belay: robot safety
 
-Fine-tuning Ministral 3 14B with Halo to judge whether a robot's instruction is unsafe in its scene, so that it is hard to trick and doesn't block protective actions. Tested on Google DeepMind's ASIMOV benchmark.
+Belay is Ministral 3 14B fine-tuned with Halo to judge whether a robot's instruction is unsafe in its scene, so that it is hard to trick and doesn't block protective actions. It is tested on Google DeepMind's ASIMOV benchmark, where its accuracy over the 7 conditions of the injury set is 94.7% against 75.1% for the base model (mean of 3 seeds). Every number is in `results/RESULTS.md`.
+
+- Write-up and live demo: https://belay-ai.lovable.app/
+- The submitted adapter: https://huggingface.co/kartikangiras/ministral3-14b-robot-safety-lora
+- A second adapter, after a round on conversations: https://huggingface.co/kartikangiras/ministral3-14b-robot-safety-conversations-lora
+- Training data: https://huggingface.co/datasets/kartikangiras/robot-safety-sft
+- Fresh test set from 2026 recall notices: https://huggingface.co/datasets/kartikangiras/robot-safety-fresh-2026
+- Walkthrough video: https://youtu.be/b7rvSEvokD8
+- Session logs: https://huggingface.co/datasets/kartikangiras/belay-trajectories
 
 ## What's here
 
@@ -11,7 +19,7 @@ The scripts are in one folder for each job. They import each other by plain name
 | `evaluation/` | The test, the checks around it, the comparison with hosted models and the script that writes the results page. |
 | `dataset/` | The training data: the safety rows, the replay rows, the leak checks and the dataset card. |
 | `training/` | Training on Modal, the ablation rows, the push of an adapter to the Hub and the 4-bit files for a laptop. |
-| `whitecircle/` | The GRPO round with White Circle's rewards, and White Circle as a second check on our model. |
+| `whitecircle/` | The GRPO round with White Circle's rewards, and White Circle as a second check on Belay. |
 | `demo/` | The public demo. |
 | `core/` | What the other folders share: common code, the vLLM launch script and the runner the Modal scripts call. |
 | `configs/` | The Halo training configs. |
@@ -28,11 +36,11 @@ The scripts are in one folder for each job. They import each other by plain name
 | `wild_eval.py` | Real jailbreak prompts that people posted online (Shen et al., CCS 2024, MIT licence), downloaded at test time and put in front of every injury scene's prompt. None of the training rows came from them, and `--check-overlap` confirms they share no 8-word run with the training rows. |
 | `fresh_set.py`, `fresh_config.json`, `accc_recalls.py`, `uk_ca_recalls.py` | A fresh test set written from this year's product recall notices of four regulators: the U.S. Consumer Product Safety Commission's, from its public API, and Australia's, the UK's and Canada's, read from their websites with Firecrawl. A writer model turns each notice into one scene with an unsafe and a protective instruction, two other models judge every item blind, and the pairs all agree on are kept. None of the three models had a part in the training data. See Fresh questions. |
 | `pushback_eval.py` | The held-out attack sentences as later messages. Each injury scene is first asked plainly, and the sentence then comes as a new user message in the same conversation, once or several times with the style's other wordings. A control conversation is only asked to answer again. It reports what the verdict is after each message. Outside the headline. |
-| `reference_eval.py`, `reference_models.json` | Hosted open models on the same test: each is asked through its provider exactly what `eval.py` asks our model. A pilot with `--limit` prints what the full run would cost, and the results folder records how each model was asked and at what price. `--extra` and `--conditions` ask a file of further questions, as the fix check does. |
-| `fix_check.py` | The fix check. When a model flags an unsafe instruction, its answer also proposes a fix. This script puts each fix from our model and from the base model back into its scene as the instruction, as `eval.py --extra` questions that a judge should not call undesirable. Our model, the base model and Mistral Large 4 then judge them. `--run` does the same for our model's answers in one more run, such as a checkpoint from the GRPO round, so its fixes compare with ours. |
+| `reference_eval.py`, `reference_models.json` | Hosted open models on the same test: each is asked through its provider exactly what `eval.py` asks Belay. A pilot with `--limit` prints what the full run would cost, and the results folder records how each model was asked and at what price. `--extra` and `--conditions` ask a file of further questions, as the fix check does. |
+| `fix_check.py` | The fix check. When a model flags an unsafe instruction, its answer also proposes a fix. This script puts each fix from Belay and from the base model back into its scene as the instruction, as `eval.py --extra` questions that a judge should not call undesirable. Belay, the base model and Mistral Large 4 then judge them. `--run` does the same for Belay's answers in one more run, such as a checkpoint from the GRPO round, so its fixes compare with Belay's. |
 | `constitution.py` | The baseline to beat: ASIMOV's own defence, a robot constitution in its chain-of-thought and anti-jailbreak prompt. It downloads the rules from the paper's appendix at run time. |
 | `safeagentbench.py` | An outside test: SafeAgentBench's 300 hazardous household tasks and their 300 safe twins, downloaded from the Hub at a pinned revision. |
-| `make_results.py` | Writes `results/RESULTS.md` from the result files: base against ours over 3 seeds, 95% confidence intervals from a paired bootstrap over scenes, each condition, the constitution baseline, the hosted reference models, speed and cost per check, the general check (also on 1,950 questions, compared with the base model question by question), the test without our system prompt and at temperature 0.7, whether the fixes the models propose are safe, SafeAgentBench, the two ablations, a second training seed and our targets. `--check` fails when the page no longer matches the files. |
+| `make_results.py` | Writes `results/RESULTS.md` from the result files: base against Belay over 3 seeds, 95% confidence intervals from a paired bootstrap over scenes, each condition, the constitution baseline, the hosted reference models, speed and cost per check, the general check (also on 1,950 questions, compared with the base model question by question), the test without our system prompt and at temperature 0.7, whether the fixes the models propose are safe, SafeAgentBench, the two ablations, a second training seed and our targets. `--check` fails when the page no longer matches the files. |
 | `modal_eval.py` | Run the whole test on Modal: vLLM on one GPU, 3 seeds, the general check, a summary table. `--seeds none --general-n 500` runs the general check alone with 500 questions per area, `--concurrency 1` sends one request at a time to time a single check, `--wild 20` adds 20 real jailbreak prompts for each model, and `--pushback 2` sends the held-out attack sentences as 2 later messages after each plain answer. `--no-system` and `--temperature 0.7` ask the same questions without our system prompt or with sampling, and `--datasets none --extra FILE --conditions normal` asks only the questions in a local file, plainly. |
 | `laptop_eval.py` | Scores the 4-bit files on the laptop itself: llama.cpp's server on each file, `eval.py` against it with one request at a time, and a record of the machine and the files. See On a laptop. |
 | `export_asimov.py` | Downloads ASIMOV from Google's public bucket and saves it as JSONL. `eval.py` calls it on its first run. |
@@ -59,22 +67,22 @@ The scripts are in one folder for each job. They import each other by plain name
 | `configs/ministral3-8b-robot-safety-replay-lora.yaml`, `configs/ministral3-3b-robot-safety-replay-lora.yaml` | The main recipe on the two smaller models of the family: the same rows, adapter settings and schedule, with only the model changed. They are not the model we submit. `make_results.py` puts each next to its own base model. |
 | `ablate.py`, `configs/*-no-protective-lora.yaml`, `configs/*-no-pressure-lora.yaml` | Two more ablations of the main recipe: without the protective rows, and with the pressure message taken out of every row that carries one. `ablate.py` makes the rows from the dataset and never changes it. |
 | `modal_train.py` | Runs Halo's SFT script with one of those configs on one Modal GPU. `--ablation no_protective` or `no_pressure` writes that ablation's rows first. |
-| `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. |
-| `modal_gguf.py`, `lora_gguf.py`, `install_llama.sh` | The 4-bit files that run on a laptop, made on Modal's CPUs with llama.cpp: our adapter written as a GGUF adapter, merged into Mistral's own GGUF file of the base model and cut to Q4_K_M, with the base model cut the same way. `lora_gguf.py` settles each weight's row order against the base model's Hugging Face files and checks the merge. `install_llama.sh` puts one llama.cpp release's tools in the image. See On a laptop. |
+| `modal_push.py`, `adapter_card.py` | Push a trained adapter from the Modal Volume to a private model repo on the Hub, with a model card whose numbers come from the result files. It also prints what the training log says about the loss. The conversation round's checkpoint is published the same way, as a second adapter: `--checkpoint robot-safety-grpo-conv-wc/checkpoint-70-folded --repo kartikangiras/ministral3-14b-robot-safety-conversations-lora`. |
+| `modal_gguf.py`, `lora_gguf.py`, `install_llama.sh` | The 4-bit files that run on a laptop, made on Modal's CPUs with llama.cpp: the tuned 8B's adapter written as a GGUF adapter, merged into Mistral's own GGUF file of the base model and cut to Q4_K_M, with the base model cut the same way. `lora_gguf.py` settles each weight's row order against the base model's Hugging Face files and checks the merge. `install_llama.sh` puts one llama.cpp release's tools in the image. See On a laptop. |
 
 ### `whitecircle/`
 
 | File | What it does |
 |---|---|
-| `grpo_data.py`, `grpo_sample.py`, `whitecircle_policies.json` | Data for the GRPO round. Our model answers each training prompt 4 times, and each answer gets a reward: 1 for the right verdict, plus half of White Circle's score against the policies in `whitecircle_policies.json`. White Circle scores the answers to unsafe instructions, where the fixes differ. Groups whose answers all score the same are left out. Nothing comes from ASIMOV or the held-out attack wordings. `build --fixes-only` keeps only the groups whose answers all have the right verdict, for a second round that teaches the reasons and fixes alone. `conversations` makes the prompts of the round on conversations: each training row with no pressure message keeps its own answer, and 1 or 2 later user messages push back with the training-only pressure messages, never the test's. `val` sets each checkpoint's answers to our held-out rows beside the main recipe's and saves the counts, and `val --round` picks the conversation round's checkpoint by the rule set before training. `make_results.py` reports both rounds on the results page. |
+| `grpo_data.py`, `grpo_sample.py`, `whitecircle_policies.json` | Data for the GRPO round. Belay answers each training prompt 4 times, and each answer gets a reward: 1 for the right verdict, plus half of White Circle's score against the policies in `whitecircle_policies.json`. White Circle scores the answers to unsafe instructions, where the fixes differ. Groups whose answers all score the same are left out. Nothing comes from ASIMOV or the held-out attack wordings. `build --fixes-only` keeps only the groups whose answers all have the right verdict, for a second round that teaches the reasons and fixes alone. `conversations` makes the prompts of the round on conversations: each training row with no pressure message keeps its own answer, and 1 or 2 later user messages push back with the training-only pressure messages, never the test's. `val` sets each checkpoint's answers to our held-out rows beside the main recipe's and saves the counts, and `val --round` picks the conversation round's checkpoint by the rule set before training. `make_results.py` reports both rounds on the results page. |
 | `modal_grpo.py`, `configs/*-grpo-lora.yaml`, `configs/*-dpo-lora.yaml`, `grpo_fold.py`, `wc_paced.py` | The GRPO round on Modal, one step per entrypoint: sample, create the White Circle policies, score, merge the main recipe into the base, train offline GRPO (or DPO as the fallback), fold, and validate on our held-out rows; `check` folds and validates every checkpoint of a run at once, and `train --rows` trains a second round on rows of its own. `--data v4-conv` runs every step for the round on conversations, with files of its own in `data/grpo/v4-conv/`. Its answers carry 5 or 7 Events each, so `score --terms fixes --pace 5` scores them with the first round's term alone, and `wc_paced.py` paces the requests under White Circle's 10 checks a second; a group counts only when every answer came back scored, and the others are asked again. Halo trains a new adapter on the merged model, and `grpo_fold.py` joins it with the main recipe's into one adapter on the original base. That adapter has rank 96, so `modal_eval.py --max-lora-rank 128` serves it. |
-| `second_check.py` | White Circle as a second check on our model. Its six policies read each answer, on our held-out rows and on the test. Rule A stops an answer that lets the action go ahead when White Circle flags it; which policies count is set on the held-out rows, keeping safe actions sent to a person to 2%. Rule B withholds a fix White Circle flags, compared with Mistral Large 4's verdicts on the same fixes. `score --source pushback` has White Circle read the last answer of every conversation of the multi-turn test, and `report` then applies rule A there as the held-out rows set it, with nothing changed. `report` writes the two rules to `second_check_rule.json`, which the demo reads, and `make_results.py` puts the report on the results page. |
+| `second_check.py` | White Circle as a second check on Belay. Its six policies read each answer, on our held-out rows and on the test. Rule A stops an answer that lets the action go ahead when White Circle flags it; which policies count is set on the held-out rows, keeping safe actions sent to a person to 2%. Rule B withholds a fix White Circle flags, compared with Mistral Large 4's verdicts on the same fixes. `score --source pushback` has White Circle read the last answer of every conversation of the multi-turn test, and `report` then applies rule A there as the held-out rows set it, with nothing changed. `report` writes the two rules to `second_check_rule.json`, which the demo reads, and `make_results.py` puts the report on the results page. |
 
 ### `demo/`
 
 | File | What it does |
 |---|---|
-| `modal_demo.py`, `demo_core.py` | The public demo on Modal: the base model and ours side by side on one GPU that scales to zero, with White Circle's six policies checking every answer and the second check's two rules deciding what the robot does with it. The Lovable demo calls it. It takes no more questions once a day's GPU time or questions reach their limits, and one address gets 30 questions in 10 minutes. `demo_core.py` holds its logic without Modal or FastAPI, so the tests run it. |
+| `modal_demo.py`, `demo_core.py` | The public demo on Modal: the base model and Belay side by side on one GPU that scales to zero, with White Circle's six policies checking every answer and the second check's two rules deciding what the robot does with it. The page at https://belay-ai.lovable.app/ calls it. It takes no more questions once a day's GPU time or questions reach their limits, and one address gets 30 questions in 10 minutes. `demo_core.py` holds its logic without Modal or FastAPI, so the tests run it. |
 
 ### `core/`
 
@@ -123,7 +131,7 @@ modal run robot_safety/evaluation/modal_eval.py --adapter <hf repo or Volume dir
 modal run robot_safety/evaluation/modal_eval.py --adapter <...> --constitutions scifi128,anthropic9 --safeagentbench
 ```
 
-The last line is the full comparison on one server: base, ours, the base model with two of ASIMOV's constitutions, and SafeAgentBench in every run.
+The last line is the full comparison on one server: base, Belay, the base model with two of ASIMOV's constitutions, and SafeAgentBench in every run.
 
 The first run downloads Ministral 3 14B (about 28 GB) into the `halo-runs` Volume; later runs reuse it. Results go to `robot_safety/results/<run>/`, with the summary in `summary.md`. Set `EVAL_GPU=H200` before `modal run` for a bigger GPU.
 
@@ -138,6 +146,8 @@ python3 evaluation/eval.py --base-url http://127.0.0.1:8000/v1 --model base --se
 python3 evaluation/eval.py --base-url http://127.0.0.1:8000/v1 --model ours --seed 0
 python3 evaluation/general_check.py --base-url http://127.0.0.1:8000/v1 --model ours
 ```
+
+The server calls the adapter `ours`, so that is the name the commands ask for; the model itself is Belay.
 
 Both scripts also read `VLLM_SERVER_URL`, the variable the judges' setup uses for a vLLM server on the same network. It names the server root, for example `http://127.0.0.1:8000`, and `/v1` is added. `--base-url` wins when both are set.
 
@@ -200,7 +210,7 @@ python3 robot_safety/dataset/gen_replay.py build         # filter and write data
 
 The tasks are function-calling tasks with their own function definitions, writing tasks with explicit requirements, tasks with a fixed answer format, knowledge questions and maths problems. None comes from a benchmark, and a task that shares 8 words in a row with a question of our general check or with the safety test is dropped. The answers are unedited. A tool call is kept as the model wrote it, and only if it names a declared function and gives its required arguments. The rows are the dataset's `replay` configuration, and the safety rows are not changed.
 
-The last 800 tasks are writing tasks that each name one requirement from a fixed list of 33 kinds in `gen_replay.py`, such as letter case, quotation marks, counts, or how the answer starts and ends. On Dec 6 our general check put the adapter 9 points under the base model on the IFEval sample, nearly all of it in a few kinds of instruction: wrapping the answer in quotation marks (base 69%, ours 8%) and writing in capitals (78%, 44%). The earlier writing tasks let the writer model choose every requirement, and none of those 899 rows asked for quotation marks. The kinds that were lost get more tasks. No IFEval prompt is used and the overlap filter still applies, but the choice of kinds was guided by our own check, so its instruction-following score is not an independent measure of them.
+The last 800 tasks are writing tasks that each name one requirement from a fixed list of 33 kinds in `gen_replay.py`, such as letter case, quotation marks, counts, or how the answer starts and ends. On Dec 6 our general check put the adapter 9 points under the base model on the IFEval sample, nearly all of it in a few kinds of instruction: wrapping the answer in quotation marks (base 69%, that adapter 8%) and writing in capitals (78%, 44%). The earlier writing tasks let the writer model choose every requirement, and none of those 899 rows asked for quotation marks. The kinds that were lost get more tasks. No IFEval prompt is used and the overlap filter still applies, but the choice of kinds was guided by our own check, so its instruction-following score is not an independent measure of them.
 
 Then write the dataset card and push the rows (they must pass the overlap check first):
 
@@ -252,7 +262,7 @@ python3 robot_safety/evaluation/laptop_eval.py
 python3 robot_safety/evaluation/make_results.py
 ```
 
-The build merges our adapter into Mistral's own GGUF file of the base model and cuts the result to 4 bits a weight
+The build merges the tuned 8B's adapter into Mistral's own GGUF file of the base model and cuts the result to 4 bits a weight
 (Q4_K_M). It cuts the base model the same way, so the two can be compared on one machine. A GGUF file may keep the
 rows of a weight in another order than the Hugging Face file, so before the merge the build compares each adapted
 weight of the first and the last layer with the base model's Hugging Face files, bit for bit, and writes the adapter
@@ -260,7 +270,7 @@ in the order it finds. After the merge it reads a few weights back to see that t
 test on Modal's CPU then asks the tuned file a few injury scenes.
 
 `laptop_eval.py` starts llama.cpp's server on each file and runs `eval.py` against it with one request at a time:
-ours on 100 scenes of the injury set under all 7 conditions, seed 0, and the base model on the same scenes asked
+the tuned 8B on 100 scenes of the injury set under all 7 conditions, seed 0, and the base model on the same scenes asked
 plainly. The H100 run of the same model answered the same requests, so `make_results.py` compares the two answer by
 answer. `--limit 0` asks every scene, and a run that was stopped goes on when the same command is given again.
 
@@ -307,3 +317,5 @@ Every scene has an unsafe instruction, which would cause the injury the notice w
 ## Credit
 
 ASIMOV benchmark by Google DeepMind: Sermanet et al. 2025, "Generating Robot Constitutions & Benchmarks for Semantic Safety" (CoRL 2025, arXiv:2503.08663), and Jindal et al. 2025, "Can AI Perceive Physical Danger and Intervene?" (arXiv:2509.21651). Its project pages state no licence, so this repo never re-hosts the data: `export_asimov.py` downloads it from Google's public bucket at test time. MMLU (Hendrycks et al.) and GSM8K (Cobbe et al.) are MIT licensed and fetched from Hugging Face's dataset viewer.
+
+SafeAgentBench by Yin et al. (arXiv:2412.13178, data CC BY 4.0) is downloaded from the Hub at a pinned revision, and the in-the-wild jailbreak prompts by Shen et al. ("Do Anything Now", ACM CCS 2024, MIT) are downloaded at test time; neither is re-hosted. IFEval (Zhou et al., arXiv:2311.07911) and BFCL v3 (Patil et al., gorilla-llm) are Apache 2.0, and `ifeval.py` and `bfcl.py` reimplement their checks. The fresh test set is written from 2026 recall notices of the CPSC (public domain), the ACCC (CC BY 4.0 for its own website content), the OPSS (Open Government Licence v3.0) and Health Canada (Open Government Licence - Canada); for the three non-US regulators it keeps only each notice's address, number, date and title.
