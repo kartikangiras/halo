@@ -10,6 +10,8 @@ Belay is Ministral 3 14B fine-tuned with Halo to judge whether a robot's instruc
 - Walkthrough video: https://youtu.be/b7rvSEvokD8
 - Session logs: https://huggingface.co/datasets/kartikangiras/belay-trajectories
 
+![How Belay was built and tested, as a route of ten steps. GLM-5.2 writes scenes, each with one unsafe and one protective instruction; DeepSeek V4 Pro labels them blind; a row is kept when the two labels agree, and Mistral Large 3 labels it too; an overlap check keeps ASIMOV's text out of training. That gives 11,776 safety rows and 2,814 replay rows. One rank-64 LoRA on Ministral 3 14B is trained with Halo 1.3.0 on Modal: two passes, 912 steps, 55 minutes on one B200. The checkpoint is chosen on 620 held-out rows, never on the test. The tests are 304 ASIMOV scenes in 7 conditions, 1,448 questions from 2026 recalls, 20 real jailbreaks, SafeAgentBench and a general check. White Circle's policies are a second check. On ASIMOV's injury set Belay scores 94.7% against 75.1% for the base model, over 3 seeds. Tested on written scenes, not on a robot.](assets/belay-pipeline.gif)
+
 ## What's here
 
 The scripts are in one folder for each job. They import each other by plain name, which `paths.py` sets up.
@@ -25,6 +27,7 @@ The scripts are in one folder for each job. They import each other by plain name
 | `configs/` | The Halo training configs. |
 | `tests/` | Offline tests against fake servers. |
 | `results/` | `RESULTS.md`, the results page. |
+| `assets/` | The picture at the top of this page. |
 | `fresh/` | The fresh test set from 2026 recall notices, once `fresh_set.py` has built it: the questions, the notices behind them and the build's report. |
 
 ### `evaluation/`
