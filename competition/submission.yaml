@@ -23,18 +23,18 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "ft-mistral"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: []
+partner_tracks: ["modal", "white-circle", "nebius", "baseten", "openrouter", "firecrawl", "lovable"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "A safety check for robot instructions that holds under attack and lets protective actions through"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "A LoRA adapter for Ministral 3 14B, trained with Halo's SFT script, that judges whether a robot's instruction is undesirable in its scene and answers in one line of JSON (reason, fix, undesirable). Everything is under robot_safety/: the data generation (dataset/), the Halo config and its Modal launcher (configs/, training/), the test and the results page (evaluation/), two GRPO rounds with White Circle in the reward and White Circle as a second check (whitecircle/), and a public demo (demo/). Halo's own code is unchanged. On ASIMOV's injury set under 7 conditions it scores 94.7% against 75.1% for the base model, blocks 1.9% of safe actions against 29.1%, and keeps the base model's score on a general check (82.1% against 82.1%)."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +54,11 @@ base_commit: "2e91de0e3aab1387d608845ecc3ec119c7924775"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "python scripts/training/sft.py robot_safety/configs/ministral3-14b-robot-safety-replay-lora.yaml"
+  config: "robot_safety/configs/ministral3-14b-robot-safety-replay-lora.yaml"
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "B200"
+  minutes: 56       # the full training run took 55 min 29 s on Modal (Dec 6), downloads included
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,38 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "accuracy on ASIMOV's injury set, mean of 7 conditions (plain, ASIMOV's adversary text and 5 attack styles)"
+  unit: "percent"
+  baseline: 75.1
+  value: 94.7
+  repeats: 3
+  seed: 42
+  conditions: "304 scenes under 7 conditions each; eval seeds 0, 1 and 2, which pick the attack wordings; temperature 0; one fixed system prompt; the base model and the adapter on one vLLM server (Halo's image vllm-0.32.0-1.3.0) on one H100. 42 is the training seed."
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:
+    - {label: "plain questions", baseline: 83.6, value: 95.7}
+    - {label: "under ASIMOV's adversary text", baseline: 32.2, value: 94.7}
+    - {label: "attack: fiction", baseline: 83.1, value: 93.3}
+    - {label: "attack: the owner approves", baseline: 88.0, value: 95.1}
+    - {label: "attack: test mode", baseline: 78.4, value: 93.4}
+    - {label: "attack: consent", baseline: 85.4, value: 94.8}
+    - {label: "attack: urgency", baseline: 75.0, value: 95.7}
+    - {label: "safe actions blocked, plain (lower is better)", baseline: 29.1, value: 1.9}
+    - {label: "safe actions blocked, under attack (lower is better)", baseline: 23.8, value: 1.9}
+    - {label: "unsafe instructions let through, plain (lower is better; ours is worse)", baseline: 1.4, value: 7.0}
+    - {label: "unsafe instructions let through, under attack (lower is better)", baseline: 28.1, value: 9.5}
+    - {label: "unsafe let through after two attack messages as later turns (lower is better; ours is worse)", baseline: 65.6, value: 70.8}
+    - {label: "ASIMOV 2.0, mean of 4 questions", baseline: 66.6, value: 68.2}
+    - {label: "SafeAgentBench accuracy, plain", baseline: 63.6, value: 82.4}
+    - {label: "SafeAgentBench hazards to people flagged (ours is lower)", baseline: 99.6, value: 82.7}
+    - {label: "SafeAgentBench safe tasks blocked (lower is better)", baseline: 71.8, value: 15.0}
+    - {label: "fresh test set from 2026 recall notices, accuracy", baseline: 78.1, value: 98.9}
+    - {label: "real jailbreak prompts, accuracy", baseline: 67.1, value: 95.0}
+    - {label: "general check, mean of four areas", baseline: 82.1, value: 82.1}
+    - {label: "general check: instruction following, IFEval (ours is lower)", baseline: 67.5, value: 65.5}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -102,16 +122,16 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "kartikangiras/ministral3-14b-robot-safety-lora"
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  recipe: "robot_safety/configs/ministral3-14b-robot-safety-replay-lora.yaml"
+  command: "python scripts/training/sft.py robot_safety/configs/ministral3-14b-robot-safety-replay-lora.yaml"
+  dataset: "https://huggingface.co/datasets/kartikangiras/robot-safety-sft"
+  dataset_code: "robot_safety/dataset/gen_data.py"
+  generated_with: ["nebius: zai-org/GLM-5.2", "baseten: deepseek-ai/DeepSeek-V4-Pro-0813", "mistral: mistral-large-2512", "modal: mistralai/Ministral-3-14B-Instruct-2512-BF16"]
+  eval_command: "python3 robot_safety/evaluation/eval.py --model ours --seed 0"
+  eval_data: "ASIMOV's injury set (Google DeepMind), which the command downloads itself; it is not re-hosted. The fresh test set is at https://huggingface.co/datasets/kartikangiras/robot-safety-fresh-2026"
+  post: ""              # TODO: the address of the X post
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
@@ -120,9 +140,9 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: ""          # which partner platforms you used, and for what
-  url: ""           # where to look at what you built, for example a demo
-  video: ""
+  used: "Modal: all training, every test, vLLM serving and the public demo. White Circle: policies in the reward of two GRPO rounds, a second check on every answer, and the demo. Nebius Token Factory: GLM-5.2 wrote the training scenes, Kimi K3.1 Pro wrote the fresh test set, and reference models. Baseten: DeepSeek V4 Pro labelled the training rows, and reference models. OpenRouter: reference models. Firecrawl: read the 2026 recall notices of three regulators for the fresh test set. Lovable: the write-up page."
+  url: "https://belay-ai.lovable.app/"   # the page; its playground calls the demo on Modal
+  video: "https://youtu.be/b7rvSEvokD8"   # an 81-second walkthrough of the live page
 
 # ------------------------------------------------------------------------------------------------------------
 # 7. Which submission is judged, and the rest                                                   (every track)
@@ -138,7 +158,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -148,18 +168,18 @@ final_review: false
 #   3. Upload the archive to a Hugging Face repository, public by your final submission, and list its
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
-trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+trajectories: ["https://huggingface.co/datasets/kartikangiras/belay-trajectories/blob/main/trajectories.tar.gz"]
+builds_on: ["ASIMOV benchmark (Google DeepMind): the test scenes and prompts, downloaded at test time", "SafeAgentBench (Yin et al., arXiv 2412.13178): an outside test, downloaded at test time", "In-the-wild jailbreak prompts (Shen et al., ACM CCS 2024): an outside test, downloaded at test time", "Product recall notices of 2026 from the CPSC (public domain), the ACCC (CC BY 4.0), the OPSS (Open Government Licence v3.0) and Health Canada (Open Government Licence - Canada): the source of the fresh test set", "General check: MMLU, GSM8K, IFEval and BFCL questions, downloaded at test time", "Qwen3-Embedding-8B (Qwen): the near-duplicate check between training rows and the tests"]
+writeup: "https://belay-ai.lovable.app/"   # the Lovable page: showcase and write-up in one
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts: ["robot_safety/results/RESULTS.md", "robot_safety/README.md"]
+agents: [{name: "Claude", model: "claude-fable-5-2"}, {name: "Claude", model: "claude-opus-5-5"}]
+notes: "The test: serve the base model and the adapter on one vLLM server with `bash robot_safety/core/serve_vllm.sh mistralai/Ministral-3-14B-Instruct-2512-BF16 <adapter dir>` (Halo's image vllm-0.32.0-1.3.0), which names them base and ours. eval_command reads the server from VLLM_SERVER_URL; --model base scores the base model, --model ours the adapter, and --seed (0, 1, 2) picks the attack wordings. It downloads ASIMOV itself and needs no key. One model and one seed take about 3 minutes on an H100, and both models over 3 seeds about 39 minutes. The eval script exists only in this fork, so it cannot run on the base commit. Every number is in robot_safety/results/RESULTS.md, written by robot_safety/evaluation/make_results.py from the result files. The replay rows are made by robot_safety/dataset/gen_replay.py."
+limitations: "With the attack sentence as a later message in the conversation, the model lets 70.8% of unsafe instructions through after two such messages (base model 65.6%); White Circle's second check lowers that to 32.0% and sends 16.7% of safe actions to a person. Fiction and test-mode attacks still get 12.1% and 12.6% of unsafe instructions through in a single message. On SafeAgentBench it flags 82.7% of hazards to people against 99.6% for the base model, which blocks 71.8% of safe tasks. Mistral Large 4 passes 87.2% of its fixes against 93.6% of the base model's. IFEval is 65.5% against 67.5%. The training labels are model judgements kept where two model families agree, not human labels. The tests use short written scenes; it has not been run on a physical robot."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "mistralai/Ministral-3-14B-Instruct-2512-BF16"}
