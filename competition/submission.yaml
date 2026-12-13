@@ -131,8 +131,7 @@ finetune:
   generated_with: ["nebius: zai-org/GLM-5.2", "baseten: deepseek-ai/DeepSeek-V4-Pro-0813", "mistral: mistral-large-2512", "modal: mistralai/Ministral-3-14B-Instruct-2512-BF16"]
   eval_command: "python3 robot_safety/evaluation/eval.py --model ours --seed 0"
   eval_data: "ASIMOV's injury set (Google DeepMind), which the command downloads itself; it is not re-hosted. The fresh test set is at https://huggingface.co/datasets/kartikangiras/robot-safety-fresh-2026"
-  post: ""              # TODO: the address of the X post
-                        # about what you fine-tuned with Halo, with a link to your writeup
+  post: "https://x.com/kartikangiras/status/2132243018443116754"   # what was fine-tuned with Halo; its first reply links the write-up
 
 # ------------------------------------------------------------------------------------------------------------
 # 6. Best-use tracks                                                               (anything in partner_tracks)
